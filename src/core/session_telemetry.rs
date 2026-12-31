@@ -593,6 +593,168 @@ pub fn read_latest_session_telemetry(preferred_model: Option<&str>) -> Option<Se
     Some(parsed)
 }
 
+const MIN_PURE_STREAM_MS: f64 = 500.0;
+const MIN_PURE_STREAM_TOKENS: u64 = 20;
+const BUFFERED_TAIL_MAX_STREAM_MS: f64 = 1500.0;
+const BUFFERED_TAIL_MAX_RATIO: f64 = 0.06;
+const BUFFERED_TAIL_MIN_TOKENS: u64 = 500;
+const MIN_VALID_TPS: f64 = 0.1;
+const MAX_VALID_TPS: f64 = 5000.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedRequestSpeed {
+    duration_ms: Option<f64>,
+    tps_duration_ms: Option<f64>,
+    tps: Option<f64>,
+    whole_tps: Option<f64>,
+    tps_mode: Option<&'static str>,
+    is_streamed: bool,
+    is_buffered_tail: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TtftSummary {
+    avg_ms: Option<f64>,
+    p50_ms: Option<f64>,
+    p90_ms: Option<f64>,
+    last_ms: Option<f64>,
+    genuine_count: usize,
+    buffered_count: usize,
+}
+
+/// 识别代理/服务端尾包缓冲（Buffered Tail Flush）：
+/// 整包耗时很长但所有输出在最后 <1.5s（且占总时长 <6%）瞬间 flush >=500 tokens，
+/// 若继续按纯 streaming_ms 计算会导致虚假千级 tok/s 爆表。
+fn is_buffered_tail_flush(
+    output_tokens: u64,
+    streaming_ms: Option<f64>,
+    duration_ms: Option<f64>,
+) -> bool {
+    let (Some(stream), Some(dur)) = (streaming_ms, duration_ms) else {
+        return false;
+    };
+    dur.is_finite()
+        && stream.is_finite()
+        && dur > 0.0
+        && stream < BUFFERED_TAIL_MAX_STREAM_MS
+        && (stream / dur) < BUFFERED_TAIL_MAX_RATIO
+        && output_tokens >= BUFFERED_TAIL_MIN_TOKENS
+}
+
+fn round_valid_tps(output_tokens: u64, duration_ms: f64) -> Option<f64> {
+    if output_tokens == 0 || !duration_ms.is_finite() || duration_ms <= 0.0 {
+        return None;
+    }
+    let v = (output_tokens as f64) * 1000.0 / duration_ms;
+    if v.is_finite() && v > MIN_VALID_TPS && v < MAX_VALID_TPS {
+        Some((v * 10.0).round() / 10.0)
+    } else {
+        None
+    }
+}
+
+/// 单条请求速度统一解析器（与 `assets/native_ui/dashboard.mjs:resolveRequestSpeed` 同源）：
+/// - 满足 `streaming_ms >= 500ms && output_tokens >= 20 && !buffered_tail` 时归为纯流式（`tpsMode = "stream"`）；
+/// - 短包（`<500ms` 或 `<20 tok`）及短尾缓冲降级为整包端到端吞吐（`tpsMode = "whole"`），避免畸高污染均速与明细。
+fn resolve_request_speed(
+    output_tokens: u64,
+    ttft_ms: Option<f64>,
+    streaming_ms: Option<f64>,
+    duration_ms: Option<f64>,
+) -> ResolvedRequestSpeed {
+    let valid_ttft = ttft_ms.filter(|&x| x.is_finite() && x > 0.0);
+    let valid_stream = streaming_ms.filter(|&x| x.is_finite() && x > 0.0);
+    let resolved_dur = duration_ms
+        .filter(|&d| d.is_finite() && d > 0.0)
+        .or_else(|| {
+            let sum = valid_ttft.unwrap_or(0.0) + valid_stream.unwrap_or(0.0);
+            if sum.is_finite() && sum > 0.0 {
+                Some(sum)
+            } else {
+                None
+            }
+        });
+    let is_buffered_tail = is_buffered_tail_flush(output_tokens, valid_stream, resolved_dur);
+    let stream_eligible = valid_stream.is_some_and(|s| s >= MIN_PURE_STREAM_MS)
+        && output_tokens >= MIN_PURE_STREAM_TOKENS
+        && !is_buffered_tail;
+
+    let whole_tps = resolved_dur.and_then(|d| round_valid_tps(output_tokens, d));
+    let stream_tps = if stream_eligible {
+        valid_stream.and_then(|s| round_valid_tps(output_tokens, s))
+    } else {
+        None
+    };
+
+    if let (Some(tps), Some(stream)) = (stream_tps, valid_stream) {
+        ResolvedRequestSpeed {
+            duration_ms: resolved_dur,
+            tps_duration_ms: Some(stream),
+            tps: Some(tps),
+            whole_tps,
+            tps_mode: Some("stream"),
+            is_streamed: true,
+            is_buffered_tail,
+        }
+    } else if let (Some(wtps), Some(dur)) = (whole_tps, resolved_dur) {
+        ResolvedRequestSpeed {
+            duration_ms: resolved_dur,
+            tps_duration_ms: Some(dur),
+            tps: Some(wtps),
+            whole_tps: Some(wtps),
+            tps_mode: Some("whole"),
+            is_streamed: false,
+            is_buffered_tail,
+        }
+    } else {
+        ResolvedRequestSpeed {
+            duration_ms: resolved_dur,
+            tps_duration_ms: None,
+            tps: None,
+            whole_tps,
+            tps_mode: None,
+            is_streamed: false,
+            is_buffered_tail,
+        }
+    }
+}
+
+/// 独立 TTFT 分布汇总（与 `dashboard.mjs:summarizeTtftValues` 同源）：
+/// 优先使用非短尾缓冲的真实 TTFT 样本；仅当全量均为缓冲样本时回退缓冲样本。
+fn summarize_ttft_ms(genuine: &[f64], buffered: &[f64]) -> TtftSummary {
+    let pool = if !genuine.is_empty() {
+        genuine
+    } else {
+        buffered
+    };
+    if pool.is_empty() {
+        return TtftSummary {
+            genuine_count: genuine.len(),
+            buffered_count: buffered.len(),
+            ..Default::default()
+        };
+    }
+    let last_ms = pool.last().copied().map(f64::round);
+    let avg_ms = Some((pool.iter().sum::<f64>() / pool.len() as f64).round());
+    let mut sorted = pool.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let percentile = |p: f64| -> Option<f64> {
+        let pos = ((sorted.len() - 1) as f64) * p;
+        let lo = pos.floor() as usize;
+        let hi = pos.ceil() as usize;
+        let val = sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64);
+        Some(val.round())
+    };
+    TtftSummary {
+        avg_ms,
+        p50_ms: percentile(0.5),
+        p90_ms: percentile(0.9),
+        last_ms,
+        genuine_count: genuine.len(),
+        buffered_count: buffered.len(),
+    }
+}
+
 pub fn parse_conversation_db(
     conv_id: &str,
     db_path: &Path,
@@ -631,10 +793,13 @@ pub fn parse_conversation_db(
     let mut latest_used: u64 = 0;
     let mut latest_max: Option<u64> = None;
     let mut last_tps: Option<f64> = None;
+    let mut last_whole_tps: Option<f64> = None;
     let mut last_ttft_ms: Option<f64> = None;
     let mut last_output_tokens: u64 = 0;
     let mut total_stream_out: u64 = 0;
     let mut total_stream_ms: f64 = 0.0;
+    let mut total_whole_out: u64 = 0;
+    let mut total_whole_ms: f64 = 0.0;
     let mut total_input: u64 = 0;
     let mut total_cache_read: u64 = 0;
 
@@ -655,18 +820,27 @@ pub fn parse_conversation_db(
         }
         if g.output_tokens > 0 {
             last_output_tokens = g.output_tokens;
-            if let Some(ms) = g.streaming_ms.filter(|&m| m >= 80.0) {
-                let tps = (g.output_tokens as f64) * 1000.0 / ms;
-                if tps.is_finite() && tps > 0.1 && tps < 5000.0 {
-                    last_tps = Some((tps * 10.0).round() / 10.0);
+            let resolved = resolve_request_speed(g.output_tokens, g.ttft_ms, g.streaming_ms, None);
+            if resolved.is_streamed {
+                if let (Some(tps), Some(ms)) = (resolved.tps, resolved.tps_duration_ms) {
+                    last_tps = Some(tps);
                     total_stream_out += g.output_tokens;
                     total_stream_ms += ms;
                 }
+            } else if let (Some(wtps), Some(dur)) = (resolved.whole_tps, resolved.duration_ms) {
+                last_whole_tps = Some(wtps);
+                total_whole_out += g.output_tokens;
+                total_whole_ms += dur;
             }
         }
         if let Some(ttft) = g.ttft_ms {
             last_ttft_ms = Some(ttft.round());
         }
+    }
+    let last_tps = last_tps.or(last_whole_tps);
+    if total_stream_ms <= 0.0 && total_whole_ms > 0.0 {
+        total_stream_out = total_whole_out;
+        total_stream_ms = total_whole_ms;
     }
 
     let effective_model = if !last_model.is_empty() {
@@ -1316,10 +1490,14 @@ pub fn build_powertools_session_state(
     let mut total_thinking: u64 = 0;
     let mut total_cost_usd: f64 = 0.0;
     let mut model_time_ms: f64 = 0.0;
-    let mut gen_time_ms: f64 = 0.0;
-    let mut timed_output: u64 = 0;
-    let mut ttfts: Vec<f64> = Vec::new();
-    let mut speeds: Vec<f64> = Vec::new();
+    let mut stream_gen_time_ms: f64 = 0.0;
+    let mut stream_timed_output: u64 = 0;
+    let mut whole_gen_time_ms: f64 = 0.0;
+    let mut whole_timed_output: u64 = 0;
+    let mut genuine_ttfts: Vec<f64> = Vec::new();
+    let mut buffered_ttfts: Vec<f64> = Vec::new();
+    let mut stream_speeds: Vec<f64> = Vec::new();
+    let mut whole_speeds: Vec<f64> = Vec::new();
     let mut latest_model = String::new();
 
     for g in &gens {
@@ -1348,19 +1526,29 @@ pub fn build_powertools_session_state(
         if ttft > 0.0 || stream_ms > 0.0 {
             model_time_ms += ttft + stream_ms;
         }
-        let mut tps: Option<f64> = None;
-        if g.output_tokens > 0 && stream_ms >= 50.0 {
-            let v = (g.output_tokens as f64) * 1000.0 / stream_ms;
-            if v.is_finite() && v > 0.1 && v < 5000.0 {
-                let r = (v * 10.0).round() / 10.0;
-                tps = Some(r);
-                speeds.push(r);
-                gen_time_ms += stream_ms;
-                timed_output += g.output_tokens;
+
+        let is_compaction_gen = g.step_indices.iter().any(|si| checkpoint_steps.contains(si));
+        let resolved = resolve_request_speed(g.output_tokens, g.ttft_ms, g.streaming_ms, None);
+
+        if !is_compaction_gen {
+            if resolved.is_streamed {
+                if let (Some(r), Some(dur)) = (resolved.tps, resolved.tps_duration_ms) {
+                    stream_speeds.push(r);
+                    stream_gen_time_ms += dur;
+                    stream_timed_output += g.output_tokens;
+                }
+            } else if let (Some(wr), Some(dur)) = (resolved.whole_tps, resolved.duration_ms) {
+                whole_speeds.push(wr);
+                whole_gen_time_ms += dur;
+                whole_timed_output += g.output_tokens;
             }
-        }
-        if let Some(t) = g.ttft_ms.filter(|&x| x > 0.0) {
-            ttfts.push(t);
+            if let Some(t) = g.ttft_ms.filter(|&x| x.is_finite() && x > 0.0) {
+                if resolved.is_buffered_tail {
+                    buffered_ttfts.push(t);
+                } else {
+                    genuine_ttfts.push(t);
+                }
+            }
         }
 
         let step_idx = g.step_indices.first().copied().unwrap_or(g.idx);
@@ -1382,8 +1570,6 @@ pub fn build_powertools_session_state(
         );
         total_cost_usd += cost;
 
-        let is_compaction_gen = g.step_indices.iter().any(|si| checkpoint_steps.contains(si));
-
         if g.input_tokens > 0
             || g.cache_read_tokens > 0
             || g.output_tokens > 0
@@ -1404,10 +1590,12 @@ pub fn build_powertools_session_state(
                 "responseTokens": g.response_tokens,
                 "ttftMs": g.ttft_ms,
                 "streamingMs": g.streaming_ms,
-                "durationMs": if ttft + stream_ms > 0.0 { Some(ttft + stream_ms) } else { None },
-                "tps": tps,
-                "tpsMode": "stream",
-                "tpsDurationMs": g.streaming_ms,
+                "durationMs": resolved.duration_ms,
+                "tps": resolved.tps,
+                "wholeTps": resolved.whole_tps,
+                "tpsMode": resolved.tps_mode,
+                "tpsDurationMs": resolved.tps_duration_ms,
+                "bufferedTail": resolved.is_buffered_tail,
                 "costUsd": cost,
                 "error": if g.error.is_empty() { Value::Null } else { json!(g.error) },
             }));
@@ -1461,15 +1649,23 @@ pub fn build_powertools_session_state(
         let mut t_think = 0u64;
         let mut s_out = 0u64;
         let mut s_ms = 0.0f64;
+        let mut w_out = 0u64;
+        let mut w_ms = 0.0f64;
         for g in &tg {
             t_in += g.input_tokens;
             t_cache += g.cache_read_tokens;
             t_out += g.output_tokens;
             t_think += g.thinking_tokens;
             if g.output_tokens > 0 {
-                if let Some(ms) = g.streaming_ms.filter(|&m| m >= 50.0) {
-                    s_out += g.output_tokens;
-                    s_ms += ms;
+                let resolved = resolve_request_speed(g.output_tokens, g.ttft_ms, g.streaming_ms, None);
+                if resolved.is_streamed {
+                    if let Some(ms) = resolved.tps_duration_ms {
+                        s_out += g.output_tokens;
+                        s_ms += ms;
+                    }
+                } else if let Some(dur) = resolved.duration_ms.filter(|_| resolved.whole_tps.is_some()) {
+                    w_out += g.output_tokens;
+                    w_ms += dur;
                 }
             }
         }
@@ -1480,7 +1676,9 @@ pub fn build_powertools_session_state(
             None
         };
         let t_tps = if s_ms > 0.0 && s_out > 0 {
-            Some(((s_out as f64 * 1000.0 / s_ms) * 10.0).round() / 10.0)
+            round_valid_tps(s_out, s_ms)
+        } else if w_ms > 0.0 && w_out > 0 {
+            round_valid_tps(w_out, w_ms)
         } else {
             None
         };
@@ -1615,22 +1813,23 @@ pub fn build_powertools_session_state(
     } else {
         None
     };
-    let avg_tps = if gen_time_ms > 0.0 && timed_output > 0 {
-        Some(((timed_output as f64 * 1000.0 / gen_time_ms) * 10.0).round() / 10.0)
+    let use_stream_pool = stream_gen_time_ms > 0.0 && stream_timed_output > 0;
+    let (timed_output, gen_time_ms, active_speeds) = if use_stream_pool {
+        (stream_timed_output, stream_gen_time_ms, &stream_speeds)
     } else {
-        speeds.last().copied()
+        (whole_timed_output, whole_gen_time_ms, &whole_speeds)
     };
-    let peak_tps = speeds
+    let avg_tps = if gen_time_ms > 0.0 && timed_output > 0 {
+        round_valid_tps(timed_output, gen_time_ms).or_else(|| active_speeds.last().copied())
+    } else {
+        active_speeds.last().copied()
+    };
+    let peak_tps = active_speeds
         .iter()
         .copied()
         .fold(None::<f64>, |acc, x| Some(acc.map(|a| a.max(x)).unwrap_or(x)));
-    let latest_ttft = ttfts.last().copied().map(f64::round);
-    let median_ttft = if ttfts.is_empty() {
-        None
-    } else {
-        ttfts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        Some(ttfts[ttfts.len() / 2].round())
-    };
+    let latest_tps = active_speeds.last().copied();
+    let ttft_summary = summarize_ttft_ms(&genuine_ttfts, &buffered_ttfts);
     let tool_count: usize = turns_json
         .iter()
         .filter_map(|t| t["toolCalls"].as_array().map(|a| a.len()))
@@ -1690,11 +1889,16 @@ pub fn build_powertools_session_state(
             "stepCount": steps.len(),
             "modelTimeMs": if model_time_ms > 0.0 { Some(model_time_ms.round()) } else { None },
             "toolTimeMs": Value::Null,
-            "ttftMs": latest_ttft,
-            "medianTtftMs": median_ttft,
+            "ttftMs": ttft_summary.last_ms,
+            "medianTtftMs": ttft_summary.p50_ms,
+            "avgTtftMs": ttft_summary.avg_ms,
+            "p50TtftMs": ttft_summary.p50_ms,
+            "p90TtftMs": ttft_summary.p90_ms,
+            "lastTtftMs": ttft_summary.last_ms,
+            "bufferedTtftCount": ttft_summary.buffered_count,
             "tps": avg_tps,
             "peakTps": peak_tps,
-            "latestTps": speeds.last().copied(),
+            "latestTps": latest_tps,
             "requestCount": requests_json.len(),
             "errorCount": errors_json.len(),
             "thinkingTokens": total_thinking,
@@ -2365,16 +2569,6 @@ fn read_db_dashboard_summary(db_path: &Path, mtime_fallback: u128, stamp: String
         } else {
             g.model_name.clone()
         };
-        let tps = g
-            .streaming_ms
-            .filter(|&ms| ms >= 50.0 && g.output_tokens > 0)
-            .map(|ms| ((g.output_tokens as f64 * 1000.0 / ms) * 10.0).round() / 10.0);
-        let cost_usd = estimate_request_cost_usd(
-            &model,
-            g.input_tokens,
-            g.cache_read_tokens,
-            g.output_tokens,
-        );
         let ttft = g.ttft_ms.unwrap_or(0.0);
         let stream_ms = g.streaming_ms.unwrap_or(0.0);
         let duration_ms = if ttft + stream_ms > 0.0 {
@@ -2382,6 +2576,14 @@ fn read_db_dashboard_summary(db_path: &Path, mtime_fallback: u128, stamp: String
         } else {
             None
         };
+        let resolved = resolve_request_speed(g.output_tokens, g.ttft_ms, g.streaming_ms, duration_ms);
+        let tps = resolved.tps;
+        let cost_usd = estimate_request_cost_usd(
+            &model,
+            g.input_tokens,
+            g.cache_read_tokens,
+            g.output_tokens,
+        );
         reqs.push(CachedConvReq {
             idx: g.idx,
             ts_ms,
@@ -2718,6 +2920,12 @@ pub fn build_powertools_dashboard_with_context(
                     }
                 }
                 let status_str = if has_error { "error" } else { "success" };
+                let resolved = resolve_request_speed(
+                    r.output_tokens,
+                    r.ttft_ms,
+                    r.streaming_ms,
+                    r.duration_ms,
+                );
                 let req_val = json!({
                     "id": req_id,
                     "conversationId": conv_id,
@@ -2732,10 +2940,12 @@ pub fn build_powertools_dashboard_with_context(
                     "thinkingTokens": r.thinking_tokens,
                     "ttftMs": r.ttft_ms,
                     "streamingMs": r.streaming_ms,
-                    "durationMs": r.duration_ms,
-                    "tps": r.tps,
-                    "tpsMode": "stream",
-                    "tpsDurationMs": r.streaming_ms,
+                    "durationMs": resolved.duration_ms,
+                    "tps": resolved.tps,
+                    "wholeTps": resolved.whole_tps,
+                    "tpsMode": resolved.tps_mode,
+                    "tpsDurationMs": resolved.tps_duration_ms,
+                    "bufferedTail": resolved.is_buffered_tail,
                     "costUsd": r.cost_usd,
                     "projectName": summary.ws_name,
                     "projectPath": summary.ws_path,
@@ -2810,6 +3020,17 @@ pub fn build_powertools_dashboard_with_context(
                         }
                     }
                     let status_str = if has_error { "error" } else { "success" };
+                    let resolved = resolve_request_speed(
+                        row.output_tokens,
+                        row.ttft_ms,
+                        row.streaming_ms,
+                        row.duration_ms,
+                    );
+                    let fallback_tps = row.tps.filter(|&v| v > MIN_VALID_TPS && v < MAX_VALID_TPS);
+                    let final_tps = resolved.tps.or(fallback_tps);
+                    let final_mode = resolved.tps_mode.or_else(|| {
+                        if final_tps.is_some() { Some("stream") } else { None }
+                    });
                     let req_val = json!({
                         "id": req_id,
                         "conversationId": row.conv_id,
@@ -2824,10 +3045,12 @@ pub fn build_powertools_dashboard_with_context(
                         "thinkingTokens": row.thinking_tokens,
                         "ttftMs": row.ttft_ms,
                         "streamingMs": row.streaming_ms,
-                        "durationMs": row.duration_ms,
-                        "tps": row.tps,
-                        "tpsMode": "stream",
-                        "tpsDurationMs": row.streaming_ms,
+                        "durationMs": resolved.duration_ms,
+                        "tps": final_tps,
+                        "wholeTps": resolved.whole_tps,
+                        "tpsMode": final_mode,
+                        "tpsDurationMs": resolved.tps_duration_ms.or(row.streaming_ms),
+                        "bufferedTail": resolved.is_buffered_tail,
                         "costUsd": row.cost_usd,
                         "projectName": "",
                         "projectPath": "",
@@ -3588,5 +3811,59 @@ mod tests {
         assert_eq!(rows[0].ts_ms, 1791449028000.0);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_request_speed_filters_short_packets_and_buffered_tail_flushes() {
+        // 1. 正常持续流式请求（>=500ms 且 >=20 tok，非短尾缓冲）→ 纯流式口径，同时附 wholeTps
+        let normal = resolve_request_speed(1200, Some(4000.0), Some(12000.0), None);
+        assert!(normal.is_streamed);
+        assert!(!normal.is_buffered_tail);
+        assert_eq!(normal.tps_mode, Some("stream"));
+        assert_eq!(normal.tps, Some(100.0));
+        assert_eq!(normal.whole_tps, Some(75.0));
+        assert_eq!(normal.tps_duration_ms, Some(12000.0));
+
+        // 2. 短包（streaming < 500ms）→ 不得按 120 / 0.2s = 600 tok/s 计入纯流式，应降级 whole
+        let short_pkt = resolve_request_speed(120, Some(6000.0), Some(200.0), None);
+        assert!(!short_pkt.is_streamed);
+        assert!(!short_pkt.is_buffered_tail);
+        assert_eq!(short_pkt.tps_mode, Some("whole"));
+        assert_eq!(short_pkt.tps, Some(19.4));
+        assert_eq!(short_pkt.whole_tps, Some(19.4));
+        assert_eq!(short_pkt.tps_duration_ms, Some(6200.0));
+
+        // 3. 服务端短尾缓冲（TTFT 20s，最后 800ms flush 1000 tok，占比 800/20800 = 3.8% < 6%）→ 降级 whole
+        let buffered = resolve_request_speed(1000, Some(20000.0), Some(800.0), None);
+        assert!(!buffered.is_streamed);
+        assert!(buffered.is_buffered_tail);
+        assert_eq!(buffered.tps_mode, Some("whole"));
+        assert_eq!(buffered.tps, Some(48.1));
+        assert_eq!(buffered.tps_duration_ms, Some(20800.0));
+
+        // 4. 极少 token（<20 tok）即使 >=500ms 也降级 whole，避免低字数波动污染流式桶
+        let tiny_out = resolve_request_speed(10, Some(2000.0), Some(600.0), None);
+        assert!(!tiny_out.is_streamed);
+        assert_eq!(tiny_out.tps_mode, Some("whole"));
+        assert_eq!(tiny_out.tps, Some(3.8));
+    }
+
+    #[test]
+    fn summarize_ttft_ms_computes_avg_p50_p90_last_and_prefers_genuine_samples() {
+        // 同时存在真实与短尾缓冲 TTFT 时，只取真实样本，不被缓冲假延迟拉偏
+        let s = summarize_ttft_ms(&[1000.0, 2000.0, 3000.0, 10000.0], &[25000.0, 30000.0]);
+        assert_eq!(s.avg_ms, Some(4000.0));
+        assert_eq!(s.p50_ms, Some(2500.0));
+        assert_eq!(s.p90_ms, Some(7900.0));
+        assert_eq!(s.last_ms, Some(10000.0));
+        assert_eq!(s.genuine_count, 4);
+        assert_eq!(s.buffered_count, 2);
+
+        // 全为短尾缓冲样本时安全回退缓冲样本
+        let fallback = summarize_ttft_ms(&[], &[12000.0, 18000.0]);
+        assert_eq!(fallback.avg_ms, Some(15000.0));
+        assert_eq!(fallback.p50_ms, Some(15000.0));
+        assert_eq!(fallback.p90_ms, Some(17400.0));
+        assert_eq!(fallback.last_ms, Some(18000.0));
     }
 }

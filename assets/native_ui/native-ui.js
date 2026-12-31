@@ -4672,10 +4672,10 @@
     };
     const validLatencyMs = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
     const buildTtftMeta = tel => {
-      const lastMs = validLatencyMs(tel?.lastTtftMs);
-      const p50Ms = validLatencyMs(tel?.p50TtftMs);
+      const lastMs = validLatencyMs(tel?.lastTtftMs ?? tel?.ttftMs);
+      const p50Ms = validLatencyMs(tel?.p50TtftMs ?? tel?.medianTtftMs);
       const p90Ms = validLatencyMs(tel?.p90TtftMs);
-      const avgMs = validLatencyMs(tel?.avgTtftMs);
+      const avgMs = validLatencyMs(tel?.avgTtftMs ?? tel?.medianTtftMs ?? tel?.ttftMs);
       const hasDistribution = lastMs != null || p50Ms != null || p90Ms != null;
       const tipParts = [];
       if (hasDistribution) {
@@ -4687,7 +4687,11 @@
       const distParts = [];
       if (p50Ms != null) distParts.push(`P50 ${formatLatency(p50Ms)}`);
       if (p90Ms != null) distParts.push(`P90 ${formatLatency(p90Ms)}`);
+      const isQueueSlow = (p90Ms != null && p90Ms >= 15000) || (avgMs != null && avgMs >= 10000);
       return {
+        displayMs: avgMs,
+        p90Ms,
+        isQueueSlow,
         tooltip: tipParts.length ? tipParts.join(' | ') : undefined,
         subText: distParts.length ? distParts.join(' / ') : ''
       };
@@ -4835,7 +4839,7 @@
         row('工具调用', String(tel.toolCount || 0), 'sub-tools'),
         row('平均速度', tel.tps == null ? tokens(null) : `${tel.tps} tok/s`, 'sub-tps'),
         tel.peakTps != null && row('峰值速度', `${tel.peakTps} tok/s`, 'sub-peak'),
-        h('div', { key: 'sub-ttft', 'data-pt-tip': buildTtftMeta(tel).tooltip }, row('首 Token 延迟', formatLatency(tel.avgTtftMs), 'sub-ttft-row')),
+        h('div', { key: 'sub-ttft', 'data-pt-tip': buildTtftMeta(tel).tooltip }, row('首 Token 延迟', formatLatency(buildTtftMeta(tel).displayMs), 'sub-ttft-row')),
         row('模型用时', duration(tel.modelTimeMs), 'sub-model-time'),
         tel.toolTimeMs != null && row('工具用时', duration(tel.toolTimeMs), 'sub-tool-time'));
     }
@@ -5428,8 +5432,9 @@
         .slice(-14);
       const speedAvg = (() => {
         if (!speedSeries.length) return stats?.tps != null && Number.isFinite(Number(stats.tps)) ? Number(stats.tps) : null;
-        const weighted = speedSeries.filter(x => Number.isFinite(x.outTok) && x.outTok > 0 && Number.isFinite(x.durMs) && x.durMs > 0);
-        if (weighted.length === speedSeries.length) {
+        const streamPts = speedSeries.filter(x => x.tpsMode !== 'whole' && Number.isFinite(x.outTok) && x.outTok > 0 && Number.isFinite(x.durMs) && x.durMs > 0);
+        const weighted = streamPts.length ? streamPts : speedSeries.filter(x => Number.isFinite(x.outTok) && x.outTok > 0 && Number.isFinite(x.durMs) && x.durMs > 0);
+        if (weighted.length) {
           const sumOut = weighted.reduce((n, x) => n + x.outTok, 0);
           const sumDur = weighted.reduce((n, x) => n + x.durMs, 0);
           if (sumDur > 0) return Number((sumOut * 1000 / sumDur).toFixed(1));
@@ -5563,7 +5568,7 @@
             entry = {
               id, modelName: rawModel, shortName: shortModelFallback(rawModel),
               requestCount: 0, totalTokens: 0,
-              weightedOut: 0, weightedDur: 0, tpsSum: 0, tpsCount: 0,
+              streamOut: 0, streamDur: 0, wholeOut: 0, wholeDur: 0, tpsSum: 0, tpsCount: 0,
               costSum: 0, pricedCount: 0
             };
             groups.set(id, entry);
@@ -5576,8 +5581,13 @@
           entry.totalTokens += inTok + cacheTok + outTok;
           const durMs = Number(r.tpsDurationMs > 0 ? r.tpsDurationMs : r.durationMs);
           if (outTok > 0 && Number.isFinite(durMs) && durMs > 0) {
-            entry.weightedOut += outTok;
-            entry.weightedDur += durMs;
+            if (r.tpsMode === 'whole') {
+              entry.wholeOut += outTok;
+              entry.wholeDur += durMs;
+            } else {
+              entry.streamOut += outTok;
+              entry.streamDur += durMs;
+            }
           }
           if (Number.isFinite(Number(r.tps)) && Number(r.tps) > 0) {
             entry.tpsSum += Number(r.tps);
@@ -5601,9 +5611,11 @@
             : entry.shortName,
           requestCount: entry.requestCount,
           totalTokens: entry.totalTokens,
-          avgTps: entry.weightedDur > 0
-            ? Number((entry.weightedOut * 1000 / entry.weightedDur).toFixed(1))
-            : (entry.tpsCount > 0 ? Number((entry.tpsSum / entry.tpsCount).toFixed(1)) : null),
+          avgTps: entry.streamDur > 0
+            ? Number((entry.streamOut * 1000 / entry.streamDur).toFixed(1))
+            : (entry.wholeDur > 0
+              ? Number((entry.wholeOut * 1000 / entry.wholeDur).toFixed(1))
+              : (entry.tpsCount > 0 ? Number((entry.tpsSum / entry.tpsCount).toFixed(1)) : null)),
           costUsd: entry.pricedCount > 0 ? entry.costSum : null
         })).sort((a, b) => b.totalTokens - a.totalTokens || b.requestCount - a.requestCount || a.shortName.localeCompare(b.shortName));
       })();
@@ -5794,7 +5806,14 @@
           'data-pt-tip': ttftMeta.tooltip
         },
           h('span', { className: 'text-muted-foreground' }, t('首 Token 延迟')),
-          h('span', { className: 'text-foreground whitespace-nowrap' }, formatLatency(stats.avgTtftMs))),
+          h('span', {
+            className: 'whitespace-nowrap',
+            style: { color: ttftMeta.isQueueSlow ? 'var(--warning)' : 'var(--foreground)' }
+          }, ttftMeta.displayMs == null
+            ? formatLatency(null)
+            : (ttftMeta.p90Ms != null && Math.abs(ttftMeta.p90Ms - ttftMeta.displayMs) >= 100
+              ? `${formatLatency(ttftMeta.displayMs)} (P90 ${formatLatency(ttftMeta.p90Ms)})`
+              : formatLatency(ttftMeta.displayMs)))),
         subItems.length > 0 && h(R.Fragment, null,
           separator('subagent-stats-separator'),
           h('div', { className: 'px-2 pt-1 pb-0.5' }, h(SubagentSectionHeader, { label: uiText('子智能体汇总', 'Subagents'), count: subItems.length, testId: 'agy-subagent-stats-summary' })),
@@ -6125,7 +6144,7 @@
       const isOverCapacity = cw.usedPercent == null && Number(cw.reportedMaxTokens) > 0 && (cw.usedTokens || 0) > Number(cw.reportedMaxTokens);
       const ringPercent = isOverCapacity ? 100 : cw.usedPercent;
       const ringColor = mutedIndicators ? undefined : ((isOverCapacity || cw.usedPercent >= 95) ? 'var(--error)' : cw.usedPercent >= 80 ? 'var(--warning)' : undefined);
-      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;
+      const liveSpeed = stats?.tps ?? stats?.latestTps ?? null;
       const showSpeedLabel = Boolean(liveSpeed != null && !compactIndicators);
       const speedColor = (mutedIndicators || liveSpeed == null) ? undefined : liveSpeed >= 60 ? 'var(--success)' : liveSpeed < 25 ? 'var(--warning)' : undefined;
       const isDualQuota = resolvedQuotaItems.length > 1;

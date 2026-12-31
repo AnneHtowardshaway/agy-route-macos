@@ -357,9 +357,10 @@ function summarizeAverageSpeed(rows = []) {
     if (!(r.outputTokens > 0)) continue;
     const fullDuration = requestDuration(r);
     const streamMode = r.tpsMode === 'stream' || (r.tpsMode == null && r.streamingMs > 0 && r.tpsDurationMs === r.streamingMs);
+    const shortStream = (r.streamingMs != null && r.streamingMs < 500) || r.outputTokens < 20;
     const bufferedTail = streamMode && isBufferedTailFlush(r.outputTokens, r.streamingMs, fullDuration);
-    const isStream = streamMode && !bufferedTail;
-    const duration = bufferedTail ? fullDuration : (r.tpsDurationMs > 0 ? r.tpsDurationMs : (isStream && r.streamingMs > 0 ? r.streamingMs : fullDuration));
+    const isStream = streamMode && !shortStream && !bufferedTail;
+    const duration = (bufferedTail || !isStream) ? fullDuration : (r.tpsDurationMs > 0 ? r.tpsDurationMs : (r.streamingMs > 0 ? r.streamingMs : fullDuration));
     if (!(duration > 0)) continue;
     const bucket = isStream ? stream : whole;
     bucket.output += r.outputTokens;

@@ -4782,16 +4782,42 @@
       const columns=errors?['时间','模型','错误','']:['时间','模型','结果','速度 / 延迟','输入','缓存读取',text('缓存命中率','Cache hit rate'),'输出','费用'];
       const costTip=!errors?pricingBasisTooltip(activePricingMode(dashboard),activePlanContext()):undefined;
       const copy=async r=>{try{await navigator.clipboard.writeText(r.error);setCopied(r.id);setCopyError('');}catch{setCopyError(text('复制失败，请重试','Copy failed. Try again.'));}};
-      const speedTip=r=>{
+      const speedInfoOf=r=>{
+        if(!r)return{tps:null,wholeTps:null,tpsMode:null,bufferedTail:false,shortStream:false};
+        const fullDur=r.durationMs>0?r.durationMs:(r.ttftMs!=null&&r.streamingMs!=null?r.ttftMs+r.streamingMs:null);
+        const bufferedTail=Boolean(r.bufferedTail||(typeof D.isBufferedTailFlush==='function'&&D.isBufferedTailFlush(r.outputTokens,r.streamingMs,fullDur)));
+        const shortStream=Boolean((r.streamingMs!=null&&r.streamingMs<500)||(r.outputTokens!=null&&r.outputTokens<20));
+        const needsResolve=r.tpsMode==null||r.wholeTps==null||(r.tpsMode==='stream'&&(bufferedTail||shortStream));
+        if(needsResolve&&typeof D.resolveRequestSpeed==='function'){
+          const res=D.resolveRequestSpeed({outputTokens:r.outputTokens,ttftMs:r.ttftMs,streamingMs:r.streamingMs,durationMs:fullDur});
+          return{
+            tps:res.tps??r.tps??null,
+            wholeTps:res.wholeTps??r.wholeTps??null,
+            tpsMode:res.tpsMode??r.tpsMode??null,
+            bufferedTail,
+            shortStream
+          };
+        }
+        return{tps:r.tps??null,wholeTps:r.wholeTps??null,tpsMode:r.tpsMode??null,bufferedTail,shortStream};
+      };
+      const speedTip=(r,sp)=>{
         const parts=[];
         const compact=isCompaction(r);
         if(compact){
-          if(r.tps!=null&&r.tps>0)parts.push(text(`压缩总吞吐（含预填充）：${r.tps} tok/s`,`Compaction throughput (incl. prefill): ${r.tps} tok/s`));
+          if(sp.tps!=null&&sp.tps>0)parts.push(text(`压缩总吞吐（含预填充）：${sp.tps} tok/s`,`Compaction throughput (incl. prefill): ${sp.tps} tok/s`));
           if(r.durationMs!=null)parts.push(text(`压缩总耗时：${(r.durationMs/1000).toFixed(1)}s`,`Compaction duration: ${(r.durationMs/1000).toFixed(1)}s`));
           return parts.length?parts.join('\n'):undefined;
         }
-        if(r.tps!=null)parts.push(r.tpsMode==='whole'?text(`端到端吞吐（短尾缓冲）：${r.tps} tok/s`,`Whole-request throughput (buffered): ${r.tps} tok/s`):text(`流式生成速度：${r.tps} tok/s`,`Streaming decode speed: ${r.tps} tok/s`));
-        if(r.wholeTps!=null&&r.tpsMode==='stream')parts.push(text(`含首字端到端吞吐：${r.wholeTps} tok/s`,`End-to-end (incl. TTFT): ${r.wholeTps} tok/s`));
+        if(sp.tps!=null){
+          if(sp.tpsMode==='whole'){
+            parts.push(sp.bufferedTail
+              ?text(`端到端吞吐（短尾缓冲）：${sp.tps} tok/s`,`Whole-request throughput (buffered): ${sp.tps} tok/s`)
+              :text(`端到端吞吐（短包 <0.5s）：${sp.tps} tok/s`,`Whole-request throughput (<0.5s short): ${sp.tps} tok/s`));
+          }else{
+            parts.push(text(`流式生成速度：${sp.tps} tok/s`,`Streaming decode speed: ${sp.tps} tok/s`));
+          }
+        }
+        if(sp.wholeTps!=null&&sp.tpsMode==='stream')parts.push(text(`含首字端到端吞吐：${sp.wholeTps} tok/s`,`End-to-end (incl. TTFT): ${sp.wholeTps} tok/s`));
         if(r.ttftMs!=null)parts.push(text(`首字延迟 (TTFT)：${(r.ttftMs/1000).toFixed(1)}s`,`TTFT: ${(r.ttftMs/1000).toFixed(1)}s`));
         if(r.streamingMs!=null)parts.push(text(`流式输出耗时：${(r.streamingMs/1000).toFixed(1)}s`,`Streaming duration: ${(r.streamingMs/1000).toFixed(1)}s`));
         return parts.length?parts.join('\n'):undefined;
@@ -4819,6 +4845,7 @@
             h('tbody',null,...rows.slice(0,limit).map((r,index)=>{
               const anomaly=!errors?anomalies.get(r.id):null;
               const compact=isCompaction(r);
+              const sp=!errors?speedInfoOf(r):null;
               const hitTone=cacheTone(r.cacheHitPercent,Boolean(anomaly));
               const reqEmail=String(r?.accountEmail||'').trim().toLowerCase();
               return h('tr',{key:`${errors?'err':'req'}:${r.id}:${index}`,className:anomaly?'pt-cache-drop-row':undefined,'data-cache-anomaly':anomaly?anomaly.kind:undefined},
@@ -4832,7 +4859,7 @@
                   h('span',{className:'pt-error-text','data-pt-tip':r.error||undefined,'data-pt-tip-mono':'true'},r.error)),h('td',null,h(Uy,{variant:'ghost',size:'icon',tooltip:t(copied===r.id?'已复制':'复制'),'aria-label':text('复制错误','Copy error'),'data-testid':'agy-copy-error',onClick:()=>{void copy(r);}},icon(copied===r.id?'check':'content_copy',15)))):
                 h(R.Fragment,null,
                   h('td',null,h(Status,{value:r.status})),
-                  h('td',{className:'numeric','data-pt-tip':speedTip(r)},r.tps==null?'-':`${r.tps} tok/s`,h('div',{className:'pt-muted'},r.ttftMs!=null?`${(r.ttftMs/1000).toFixed(1)}s`:(compact&&r.durationMs!=null?`${(r.durationMs/1000).toFixed(1)}s`:'-'))),
+                  h('td',{className:'numeric','data-pt-tip':speedTip(r,sp)},sp.tps==null?'-':`${sp.tps} tok/s`,h('div',{className:'pt-muted'},r.ttftMs!=null?`${(r.ttftMs/1000).toFixed(1)}s`:(compact&&r.durationMs!=null?`${(r.durationMs/1000).toFixed(1)}s`:'-'))),
                   h('td',{className:'numeric'},n(r.inputTokens)),
                   h('td',{className:'numeric'},n(r.cacheReadTokens)),
                   h('td',{className:'numeric','data-testid':'agy-request-cache-hit','data-pt-tip':anomalyTip(anomaly)},
