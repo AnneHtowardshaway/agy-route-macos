@@ -4,8 +4,8 @@ version = "1.1.0"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/weidu12123/agy-route"
-homepage = "https://github.com/weidu12123/agy-route"
+repository = "https://github.com/AnneHtowardshaway/agy-route-macos"
+homepage = "https://github.com/AnneHtowardshaway/agy-route-macos"
 publish = false
 description = "Zero-dependency Rust + GPUI multi-account manager, isolated proxy bridge, per-account split router, 2ACP aggregator, and concurrent MCP server for Google Antigravity"
 

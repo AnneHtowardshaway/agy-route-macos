@@ -5,7 +5,8 @@
 ## 1. Git 提交与推送红线
 
 - **禁擅自操作**：未获明确指令，禁 `git add` / `commit` / `push`。
-- **双远端路由（以 URL 为准）**：默认显式推 `fork`（`https://github.com/AnneHtowardshaway/agy-route.git`），禁裸 `git push`；`origin`（`https://github.com/weidu12123/agy-route.git`）为受控主仓，**仅明确说“提交到主仓库”时**才允许推/合。
+- **独立仓远端路由（以 URL 为准）**：本项目已脱离原上游独立管控，默认推送目标为独立仓 `origin`（`https://github.com/AnneHtowardshaway/agy-route-macos.git`），须显式 `git push origin <branch>`（禁裸 `git push`）；`upstream`（`https://github.com/weidu12123/agy-route.git`）与 `legacy-fork`（`https://github.com/AnneHtowardshaway/agy-route.git`）均已锁死 `push=DISABLED`，仅供只读 `git fetch` 参考。
+- **共创署名**：提交时若本地已配置 `commit.template`（如 `.git/coauthor-template.txt`），默认在 commit message 末尾保留其中的 `Co-authored-by:` 尾标。
 - **禁提交敏感资产**：禁提交 `*.db*`、`*.log`、`.env*`、`target/`、`dist/`、`docs/plans/` 及真实凭据/邮箱/绝对路径。
 
 ## 2. 基线与命名边界

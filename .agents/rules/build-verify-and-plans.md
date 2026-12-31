@@ -8,10 +8,10 @@ description: "Git 远端核验细则、Rust 构建/测试/macOS 打包门禁、�
 ## 一、Git 远端二次核验与提交细则
 
 1. **远端权威映射（以实际 URL 为准，绝不凭别名猜测）**：
-   - **默认推送目标（Fork 仓）**：`https://github.com/AnneHtowardshaway/agy-route.git`（当前 remote：`fork`）→ 必须显式执行 `git push fork <branch>`，**严禁**裸 `git push`。
-   - **受控保护主仓**：`https://github.com/weidu12123/agy-route.git`（当前 remote：`origin`）→ **仅当用户明确说“提交到主仓库”或点名该 URL 时**才允许推送/合并；表述模糊必须先确认。
+   - **默认独立管控主仓（`origin`）**：`https://github.com/AnneHtowardshaway/agy-route-macos.git` → 必须显式执行 `git push origin <branch>`，**严禁**裸 `git push`。
+   - **只读上游参考源（`upstream`）与归档旧 Fork（`legacy-fork`）**：`https://github.com/weidu12123/agy-route.git` 与 `https://github.com/AnneHtowardshaway/agy-route.git` 均已将 push URL 锁为 `DISABLED`，仅允许只读 `git fetch` 拉取对比，严禁推送。
 2. **推送前强制核验**：收到用户明确提交/推送指令后，先执行 `git remote -v`、`git branch -vv` 与 `git status`，复查 diff 确保零凭据、零本机绝对路径、零运行期库/日志/产物（`*.db*`、`*.log`、`.env*`、`target/`、`dist/`）且未误提交本地过程目录 `docs/plans/`。
-3. **Commit Message 风格**：沿用 Conventional Commits，例如 `feat(ui,privacy): ...`、`feat(bridge,ui): ...`、`fix(route,ui): ...`、`feat(macos): ...`、`chore: ...`。
+3. **Commit Message 与共创尾标风格**：沿用 Conventional Commits（如 `feat(macos,ui): ...`、`fix(bridge,cli): ...`、`chore: ...`）；若本地设置了 `git config --local commit.template`（含 `Co-authored-by:`），每次提交自动附带对应 `Co-authored-by:` 尾标。
 
 ---
 
