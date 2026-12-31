@@ -444,6 +444,56 @@ struct StepTime {
     completed_ms: Option<f64>,
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 严格按字节解码 URI 百分号编码（支持 UTF-8 中文目录名、空格与 Windows 盘符 `%3A`）；
+/// 遇到非法百分号或非 UTF-8 字节序时安全回退原文。
+fn percent_decode_utf8(raw: &str) -> String {
+    if !raw.as_bytes().contains(&b'%') {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+fn normalize_workspace_uri_to_path(uri: &str) -> (String, String) {
+    let trimmed = uri.trim();
+    let stripped = trimmed
+        .strip_prefix("file://localhost")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+    let mut p = percent_decode_utf8(stripped).replace('\\', "/");
+    let b = p.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        p = p[1..].to_string();
+    }
+    while p.ends_with('/') && p.len() > 1 {
+        p.pop();
+    }
+    let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+    (name, p)
+}
+
 fn decode_workspace_meta(blob: &[u8]) -> Option<Value> {
     let root = parse_pb_fields(blob);
     for v in root.get(&1)? {
@@ -456,28 +506,7 @@ fn decode_workspace_meta(blob: &[u8]) -> Option<Value> {
             if uri.is_empty() {
                 continue;
             }
-            let mut p = if let Some(after_scheme) = uri.strip_prefix("file://") {
-                let unescaped = after_scheme
-                    .replace("%3A", ":")
-                    .replace("%3a", ":")
-                    .replace("%20", " ")
-                    .replace('\\', "/");
-                let b = unescaped.as_bytes();
-                if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-                    unescaped[1..].to_string()
-                } else {
-                    unescaped
-                }
-            } else {
-                uri.replace("%3A", ":")
-                    .replace("%3a", ":")
-                    .replace("%20", " ")
-                    .replace('\\', "/")
-            };
-            if p.ends_with('/') && p.len() > 1 {
-                p.pop();
-            }
-            let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+            let (name, p) = normalize_workspace_uri_to_path(&uri);
             return Some(json!({ "name": name, "path": p }));
         }
     }
@@ -2118,6 +2147,445 @@ fn save_request_account_cache(path: &Path, cache: &HashMap<String, String>) {
     }
 }
 
+const DASHBOARD_CACHE_SCHEMA_VER: u32 = 2;
+const DASHBOARD_MAX_CONVERSATION_DBS: usize = 5_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedConvReq {
+    idx: i64,
+    ts_ms: f64,
+    model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    error: String,
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    output_tokens: u64,
+    thinking_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ttft_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    streaming_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tps: Option<f64>,
+    cost_usd: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedConvSummary {
+    stamp: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ws_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ws_path: String,
+    reqs: Vec<CachedConvReq>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PersistedDashboardDbCache {
+    version: u32,
+    entries: HashMap<String, CachedConvSummary>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedLedgerFile {
+    stamp: String,
+    entries: Vec<LedgerBackfillRow>,
+}
+
+#[derive(Clone, Debug)]
+struct LedgerBackfillRow {
+    call_id: String,
+    conv_id: String,
+    ts_ms: f64,
+    model: String,
+    error: String,
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    output_tokens: u64,
+    thinking_tokens: u64,
+    ttft_ms: Option<f64>,
+    streaming_ms: Option<f64>,
+    duration_ms: Option<f64>,
+    tps: Option<f64>,
+    cost_usd: f64,
+}
+
+static DASHBOARD_DB_MEM_CACHE: OnceLock<Mutex<HashMap<String, CachedConvSummary>>> =
+    OnceLock::new();
+static DASHBOARD_DB_DISK_LOADED: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    OnceLock::new();
+static LEDGER_ARCHIVE_MEM_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedLedgerFile>>> =
+    OnceLock::new();
+
+fn dashboard_db_cache_path(ctx: &DashboardAttributionContext) -> Option<PathBuf> {
+    ctx.cache_path
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|dir| dir.join("dashboard-db-cache-v2.json"))
+}
+
+fn hydrate_dashboard_db_cache_from_disk(cache_path: &Path) {
+    let loaded_set = DASHBOARD_DB_DISK_LOADED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if let Ok(mut guard) = loaded_set.lock() {
+        if !guard.insert(cache_path.to_path_buf()) {
+            return;
+        }
+    }
+    let Ok(raw) = fs::read_to_string(cache_path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<PersistedDashboardDbCache>(&raw) else {
+        return;
+    };
+    if parsed.version != DASHBOARD_CACHE_SCHEMA_VER {
+        return;
+    }
+    let mem = DASHBOARD_DB_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = mem.lock() {
+        for (k, v) in parsed.entries {
+            guard.entry(k).or_insert(v);
+        }
+    }
+}
+
+fn persist_dashboard_db_cache_to_disk(cache_path: &Path, snapshot: &HashMap<String, CachedConvSummary>) {
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = PersistedDashboardDbCache {
+        version: DASHBOARD_CACHE_SCHEMA_VER,
+        entries: snapshot.clone(),
+    };
+    let tmp = cache_path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if let Ok(text) = serde_json::to_string(&payload) {
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, cache_path).or_else(|_| {
+                let _ = fs::remove_file(cache_path);
+                fs::rename(&tmp, cache_path)
+            });
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// 面向总览统计的轻量 SQLite 点查解析器：
+/// 避免全表扫描 `steps`（总计可达数 GB），仅按 `gen_metadata` 引用的首步 `idx` 做 B-tree 点查，
+/// 配合 `file_stamp` 持久化增量缓存使数百个历史会话冷扫仅耗时亚秒级、热扫耗时毫秒级。
+fn read_db_dashboard_summary(db_path: &Path, mtime_fallback: u128, stamp: String) -> Option<CachedConvSummary> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+
+    let mut gens = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC") {
+        if let Ok(rows) =
+            stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+        {
+            for (idx, blob) in rows.flatten() {
+                gens.push(decode_generation_blob(idx, &blob));
+            }
+        }
+    }
+
+    if gens.is_empty() {
+        return Some(CachedConvSummary {
+            stamp,
+            ws_name: String::new(),
+            ws_path: String::new(),
+            reqs: Vec::new(),
+        });
+    }
+
+    let mut step_ts_by_idx: HashMap<i64, f64> = HashMap::new();
+    if let Ok(mut step_stmt) = conn.prepare("SELECT metadata FROM steps WHERE idx = ?1") {
+        for g in &gens {
+            let sidx = g.step_indices.first().copied().unwrap_or(g.idx);
+            if step_ts_by_idx.contains_key(&sidx) {
+                continue;
+            }
+            if let Ok(meta) = step_stmt.query_row([sidx], |row| row.get::<_, Vec<u8>>(0)) {
+                let f = parse_pb_fields(&meta);
+                let ts = pb_first_bytes(&f, 1)
+                    .and_then(pb_duration_ms)
+                    .or_else(|| pb_first_bytes(&f, 32).and_then(pb_duration_ms));
+                if let Some(ms) = ts {
+                    step_ts_by_idx.insert(sidx, ms);
+                }
+            }
+        }
+    }
+
+    let workspace = conn
+        .query_row(
+            "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'",
+            [],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .ok()
+        .and_then(|blob| decode_workspace_meta(&blob));
+
+    let ws_name = workspace
+        .as_ref()
+        .and_then(|w| w.get("name").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let ws_path = workspace
+        .as_ref()
+        .and_then(|w| w.get("path").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+
+    let mut last_model = String::new();
+    let mut reqs = Vec::with_capacity(gens.len());
+    for g in gens {
+        if !g.model_name.is_empty() {
+            last_model = g.model_name.clone();
+        }
+        let err_trimmed = g.error.trim().to_string();
+        let has_error = !err_trimmed.is_empty();
+        if g.input_tokens == 0
+            && g.cache_read_tokens == 0
+            && g.output_tokens == 0
+            && !has_error
+        {
+            continue;
+        }
+        let sidx = g.step_indices.first().copied().unwrap_or(g.idx);
+        let ts_ms = step_ts_by_idx
+            .get(&sidx)
+            .copied()
+            .unwrap_or(mtime_fallback as f64);
+        let model = if g.model_name.is_empty() {
+            last_model.clone()
+        } else {
+            g.model_name.clone()
+        };
+        let tps = g
+            .streaming_ms
+            .filter(|&ms| ms >= 50.0 && g.output_tokens > 0)
+            .map(|ms| ((g.output_tokens as f64 * 1000.0 / ms) * 10.0).round() / 10.0);
+        let cost_usd = estimate_request_cost_usd(
+            &model,
+            g.input_tokens,
+            g.cache_read_tokens,
+            g.output_tokens,
+        );
+        let ttft = g.ttft_ms.unwrap_or(0.0);
+        let stream_ms = g.streaming_ms.unwrap_or(0.0);
+        let duration_ms = if ttft + stream_ms > 0.0 {
+            Some(ttft + stream_ms)
+        } else {
+            None
+        };
+        reqs.push(CachedConvReq {
+            idx: g.idx,
+            ts_ms,
+            model,
+            error: err_trimmed,
+            input_tokens: g.input_tokens,
+            cache_read_tokens: g.cache_read_tokens,
+            output_tokens: g.output_tokens,
+            thinking_tokens: g.thinking_tokens,
+            ttft_ms: g.ttft_ms,
+            streaming_ms: g.streaming_ms,
+            duration_ms,
+            tps,
+            cost_usd,
+        });
+    }
+
+    Some(CachedConvSummary {
+        stamp,
+        ws_name,
+        ws_path,
+        reqs,
+    })
+}
+
+fn parse_ledger_call_ts_ms(call: &Value) -> Option<f64> {
+    if let Some(n) = call.get("timestamp").and_then(|v| v.as_f64()) {
+        if n.is_finite() && n > 0.0 {
+            return Some(if n < 1e12 { n * 1000.0 } else { n });
+        }
+    }
+    if let Some(s) = call.get("created_at").and_then(|v| v.as_str()) {
+        if let Some(ms) = parse_rfc3339_ms(s) {
+            return Some(ms);
+        }
+    }
+    if let Some(d) = call.get("date").and_then(|v| v.as_str()) {
+        let iso = format!("{}T12:00:00Z", d.trim());
+        if let Some(ms) = parse_rfc3339_ms(&iso) {
+            return Some(ms);
+        }
+    }
+    None
+}
+
+fn read_ledger_json_cached(path: &Path) -> Vec<LedgerBackfillRow> {
+    let stamp = fs::metadata(path)
+        .map(|m| format!("{}:{}", file_mtime_millis(path), m.len()))
+        .unwrap_or_default();
+    if stamp.is_empty() {
+        return Vec::new();
+    }
+    let cache = LEDGER_ARCHIVE_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(path) {
+            if hit.stamp == stamp {
+                return hit.entries.clone();
+            }
+        }
+    }
+
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(calls_obj) = parsed.get("calls").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+
+    let mut rows = Vec::with_capacity(calls_obj.len());
+    for (map_key, call) in calls_obj {
+        let Some(ts_ms) = parse_ledger_call_ts_ms(call) else {
+            continue;
+        };
+        let input_tokens = call.get("inputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cache_read_tokens = call
+            .get("cacheReadTokens")
+            .or_else(|| call.get("cacheTokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let output_tokens = call
+            .get("outputTokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let thinking_tokens = call
+            .get("thinkingTokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let error = call
+            .get("error")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if input_tokens == 0
+            && cache_read_tokens == 0
+            && output_tokens == 0
+            && error.is_empty()
+        {
+            continue;
+        }
+        let call_id = call
+            .get("callId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(map_key.as_str())
+            .to_string();
+        let conv_id = call
+            .get("cascadeId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let model = call
+            .get("modelLabel")
+            .or_else(|| call.get("model"))
+            .or_else(|| call.get("modelExactId"))
+            .or_else(|| call.get("modelKey"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let ttft_ms = call
+            .get("ttftSec")
+            .and_then(|v| v.as_f64())
+            .filter(|&x| x.is_finite() && x > 0.0)
+            .map(|s| s * 1000.0);
+        let streaming_ms = call
+            .get("streamingSec")
+            .and_then(|v| v.as_f64())
+            .filter(|&x| x.is_finite() && x > 0.0)
+            .map(|s| s * 1000.0);
+        let duration_ms = call
+            .get("durationSec")
+            .and_then(|v| v.as_f64())
+            .filter(|&x| x.is_finite() && x > 0.0)
+            .map(|s| s * 1000.0)
+            .or_else(|| match (ttft_ms, streaming_ms) {
+                (Some(a), Some(b)) if a + b > 0.0 => Some(a + b),
+                _ => None,
+            });
+        let tps = call
+            .get("streamingTps")
+            .or_else(|| call.get("tps"))
+            .and_then(|v| v.as_f64())
+            .filter(|&x| x.is_finite() && x > 0.0);
+        let cost_usd = call
+            .get("costUSD")
+            .and_then(|v| v.as_f64())
+            .filter(|&x| x.is_finite() && x >= 0.0)
+            .unwrap_or_else(|| {
+                estimate_request_cost_usd(&model, input_tokens, cache_read_tokens, output_tokens)
+            });
+
+        rows.push(LedgerBackfillRow {
+            call_id,
+            conv_id,
+            ts_ms,
+            model,
+            error,
+            input_tokens,
+            cache_read_tokens,
+            output_tokens,
+            thinking_tokens,
+            ttft_ms,
+            streaming_ms,
+            duration_ms,
+            tps,
+            cost_usd,
+        });
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(
+            path.to_path_buf(),
+            CachedLedgerFile {
+                stamp,
+                entries: rows.clone(),
+            },
+        );
+    }
+    rows
+}
+
+/// 收集所有本地 Antigravity 会话目录（主桌面端 + 伴生 CLI 端，仅默认路径下追加 CLI 端，自定义环境变量测试路径保持严格隔离）。
+fn collect_conversation_dirs(app_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs_out = vec![app_dir.join("conversations")];
+    let has_custom_env = std::env::var("ANTIGRAVITY_APP_DATA_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if !has_custom_env {
+        if let Some(parent) = app_dir.parent() {
+            let cli_convs = parent.join("antigravity-cli").join("conversations");
+            if cli_convs.is_dir() && cli_convs != dirs_out[0] {
+                dirs_out.push(cli_convs);
+            }
+        }
+    }
+    dirs_out
+}
+
 /// 扫描本地最近会话汇总全量请求，喂给「总览统计面板（Overview Dashboard）」。
 pub fn build_powertools_dashboard(settings_obj: &Value, fx_rates: &Value) -> Value {
     build_powertools_dashboard_with_context(
@@ -2127,7 +2595,7 @@ pub fn build_powertools_dashboard(settings_obj: &Value, fx_rates: &Value) -> Val
     )
 }
 
-/// 带账号归属上下文的仪表盘统计汇总（修复单账号筛选、成功/错误计数、模型健康时间线与价格表）。
+/// 带账号归属上下文的仪表盘统计汇总（全量本地会话增量缓存 + 历史归档无重回补 + 完整 UTF-8 项目名解码）。
 pub fn build_powertools_dashboard_with_context(
     settings_obj: &Value,
     fx_rates: &Value,
@@ -2163,92 +2631,177 @@ pub fn build_powertools_dashboard_with_context(
         push_email(e);
     }
 
-    if let Some(app_dir) = app_data_dir() {
-        let conv_dir = app_dir.join("conversations");
-        if let Ok(entries) = fs::read_dir(&conv_dir) {
-            let mut dbs: Vec<(u128, String, PathBuf)> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if !p
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .map(|x| x.eq_ignore_ascii_case("db"))
-                        .unwrap_or(false)
-                    {
-                        return None;
-                    }
-                    let id = p.file_stem()?.to_str()?.to_string();
-                    let wal = PathBuf::from(format!("{}-wal", p.display()));
-                    let ts = file_mtime_millis(&p).max(file_mtime_millis(&wal));
-                    Some((ts, id, p))
-                })
-                .collect();
-            dbs.sort_by(|a, b| b.0.cmp(&a.0));
-            dbs.truncate(80);
+    let db_disk_cache_path = dashboard_db_cache_path(ctx);
+    if let Some(ref p) = db_disk_cache_path {
+        hydrate_dashboard_db_cache_from_disk(p);
+    }
 
-            for (mtime, conv_id, db_path) in dbs {
-                let Some((gens, times, workspace)) = read_db_full(&db_path) else {
-                    continue;
-                };
-                if gens.is_empty() {
+    let mut covered_conv_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Some(app_dir) = app_data_dir() {
+        let mut dbs_by_id: HashMap<String, (u128, PathBuf)> = HashMap::new();
+        for conv_dir in collect_conversation_dirs(&app_dir) {
+            let Ok(entries) = fs::read_dir(&conv_dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                if !p
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("db"))
+                    .unwrap_or(false)
+                {
                     continue;
                 }
-                session_count += 1;
-                let ws_name = workspace
-                    .as_ref()
-                    .and_then(|w| w.get("name").and_then(|v| v.as_str()))
-                    .unwrap_or("")
-                    .to_string();
-                let ws_path = workspace
-                    .as_ref()
-                    .and_then(|w| w.get("path").and_then(|v| v.as_str()))
-                    .unwrap_or("")
-                    .to_string();
-
-                let mut last_model = String::new();
-                for g in gens {
-                    if !g.model_name.is_empty() {
-                        last_model = g.model_name.clone();
+                let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(ToOwned::to_owned) else {
+                    continue;
+                };
+                let wal = PathBuf::from(format!("{}-wal", p.display()));
+                let ts = file_mtime_millis(&p).max(file_mtime_millis(&wal));
+                match dbs_by_id.get(&id) {
+                    Some((prev_ts, _)) if *prev_ts >= ts => {}
+                    _ => {
+                        dbs_by_id.insert(id, (ts, p));
                     }
-                    let has_error = !g.error.trim().is_empty();
-                    if g.input_tokens == 0
-                        && g.cache_read_tokens == 0
-                        && g.output_tokens == 0
-                        && !has_error
-                    {
+                }
+            }
+        }
+
+        let mut dbs: Vec<(u128, String, PathBuf)> = dbs_by_id
+            .into_iter()
+            .map(|(id, (ts, p))| (ts, id, p))
+            .collect();
+        dbs.sort_by(|a, b| b.0.cmp(&a.0));
+        dbs.truncate(DASHBOARD_MAX_CONVERSATION_DBS);
+
+        let mem_cache = DASHBOARD_DB_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut db_cache_dirty = false;
+
+        for (mtime, conv_id, db_path) in dbs {
+            covered_conv_ids.insert(conv_id.clone());
+            let stamp = file_stamp(&db_path);
+            let cache_key = db_path.to_string_lossy().into_owned();
+            let cached_opt = mem_cache
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&cache_key).filter(|c| c.stamp == stamp).cloned());
+
+            let summary = if let Some(hit) = cached_opt {
+                hit
+            } else {
+                let Some(fresh) = read_db_dashboard_summary(&db_path, mtime, stamp) else {
+                    continue;
+                };
+                if let Ok(mut guard) = mem_cache.lock() {
+                    guard.insert(cache_key, fresh.clone());
+                }
+                db_cache_dirty = true;
+                fresh
+            };
+
+            if summary.reqs.is_empty() {
+                continue;
+            }
+            session_count += 1;
+
+            for r in &summary.reqs {
+                let has_error = !r.error.is_empty();
+                let req_id = format!("{conv_id}:{}", r.idx);
+                let account_email =
+                    resolve_request_account_email(&req_id, r.ts_ms, now_secs, ctx, &account_cache);
+                if !account_email.is_empty() {
+                    push_email(&account_email);
+                    if account_cache.get(&req_id).map(|s| s.as_str()) != Some(&account_email) {
+                        account_cache.insert(req_id.clone(), account_email.clone());
+                        cache_dirty = true;
+                    }
+                }
+                let status_str = if has_error { "error" } else { "success" };
+                let req_val = json!({
+                    "id": req_id,
+                    "conversationId": conv_id,
+                    "timestampMs": r.ts_ms,
+                    "model": r.model,
+                    "status": status_str,
+                    "error": if has_error { json!(r.error) } else { Value::Null },
+                    "accountEmail": if account_email.is_empty() { Value::Null } else { json!(account_email) },
+                    "inputTokens": r.input_tokens,
+                    "cacheReadTokens": r.cache_read_tokens,
+                    "outputTokens": r.output_tokens,
+                    "thinkingTokens": r.thinking_tokens,
+                    "ttftMs": r.ttft_ms,
+                    "streamingMs": r.streaming_ms,
+                    "durationMs": r.duration_ms,
+                    "tps": r.tps,
+                    "tpsMode": "stream",
+                    "tpsDurationMs": r.streaming_ms,
+                    "costUsd": r.cost_usd,
+                    "projectName": summary.ws_name,
+                    "projectPath": summary.ws_path,
+                    "project": if summary.ws_name.is_empty() { Value::Null } else { json!({ "name": summary.ws_name, "path": summary.ws_path }) },
+                });
+                if has_error {
+                    all_errors.push(req_val.clone());
+                }
+                all_requests.push(req_val);
+            }
+        }
+
+        if db_cache_dirty {
+            if let Some(ref disk_path) = db_disk_cache_path {
+                if let Ok(guard) = mem_cache.lock() {
+                    persist_dashboard_db_cache_to_disk(disk_path, &guard);
+                }
+            }
+        }
+
+        // 历史归档无损回补：仅补充已从 conversations/*.db 轮转清理的更早历史记录（按 cascadeId + callId 严格去重，零重复计数）
+        let mut ledger_files: Vec<PathBuf> = Vec::new();
+        let ledger_dir = app_dir.join("ledger_archives");
+        if let Ok(entries) = fs::read_dir(&ledger_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                {
+                    ledger_files.push(p);
+                }
+            }
+        }
+        ledger_files.sort();
+        let active_ledger = app_dir.join("pricing_ledger_v1.json");
+        if active_ledger.is_file() {
+            ledger_files.push(active_ledger);
+        }
+
+        if !ledger_files.is_empty() {
+            let mut seen_ledger_call_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut extra_conv_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+
+            for lf in ledger_files {
+                for row in read_ledger_json_cached(&lf) {
+                    if !row.conv_id.is_empty() && covered_conv_ids.contains(&row.conv_id) {
                         continue;
                     }
-                    let sidx = g.step_indices.first().copied().unwrap_or(g.idx);
-                    let ts_ms = times
-                        .get(&sidx)
-                        .and_then(|t| t.created_ms.or(t.started_ms))
-                        .unwrap_or(mtime as f64);
-                    let model = if g.model_name.is_empty() {
-                        last_model.clone()
-                    } else {
-                        g.model_name.clone()
-                    };
-                    let tps = g
-                        .streaming_ms
-                        .filter(|&ms| ms >= 50.0 && g.output_tokens > 0)
-                        .map(|ms| ((g.output_tokens as f64 * 1000.0 / ms) * 10.0).round() / 10.0);
-                    let cost = estimate_request_cost_usd(
-                        &model,
-                        g.input_tokens,
-                        g.cache_read_tokens,
-                        g.output_tokens,
+                    if !seen_ledger_call_ids.insert(row.call_id.clone()) {
+                        continue;
+                    }
+                    if !row.conv_id.is_empty() && extra_conv_ids.insert(row.conv_id.clone()) {
+                        session_count += 1;
+                    }
+                    let has_error = !row.error.is_empty();
+                    let req_id = format!("archive:{}", row.call_id);
+                    let account_email = resolve_request_account_email(
+                        &req_id,
+                        row.ts_ms,
+                        now_secs,
+                        ctx,
+                        &account_cache,
                     );
-                    let ttft = g.ttft_ms.unwrap_or(0.0);
-                    let stream_ms = g.streaming_ms.unwrap_or(0.0);
-                    let duration_ms = if ttft + stream_ms > 0.0 {
-                        Some(ttft + stream_ms)
-                    } else {
-                        None
-                    };
-                    let req_id = format!("{conv_id}:{}", g.idx);
-                    let account_email =
-                        resolve_request_account_email(&req_id, ts_ms, now_secs, ctx, &account_cache);
                     if !account_email.is_empty() {
                         push_email(&account_email);
                         if account_cache.get(&req_id).map(|s| s.as_str()) != Some(&account_email) {
@@ -2259,26 +2812,26 @@ pub fn build_powertools_dashboard_with_context(
                     let status_str = if has_error { "error" } else { "success" };
                     let req_val = json!({
                         "id": req_id,
-                        "conversationId": conv_id,
-                        "timestampMs": ts_ms,
-                        "model": model,
+                        "conversationId": row.conv_id,
+                        "timestampMs": row.ts_ms,
+                        "model": row.model,
                         "status": status_str,
-                        "error": if has_error { json!(g.error.trim()) } else { Value::Null },
+                        "error": if has_error { json!(row.error) } else { Value::Null },
                         "accountEmail": if account_email.is_empty() { Value::Null } else { json!(account_email) },
-                        "inputTokens": g.input_tokens,
-                        "cacheReadTokens": g.cache_read_tokens,
-                        "outputTokens": g.output_tokens,
-                        "thinkingTokens": g.thinking_tokens,
-                        "ttftMs": g.ttft_ms,
-                        "streamingMs": g.streaming_ms,
-                        "durationMs": duration_ms,
-                        "tps": tps,
+                        "inputTokens": row.input_tokens,
+                        "cacheReadTokens": row.cache_read_tokens,
+                        "outputTokens": row.output_tokens,
+                        "thinkingTokens": row.thinking_tokens,
+                        "ttftMs": row.ttft_ms,
+                        "streamingMs": row.streaming_ms,
+                        "durationMs": row.duration_ms,
+                        "tps": row.tps,
                         "tpsMode": "stream",
-                        "tpsDurationMs": g.streaming_ms,
-                        "costUsd": cost,
-                        "projectName": ws_name,
-                        "projectPath": ws_path,
-                        "project": if ws_name.is_empty() { Value::Null } else { json!({ "name": ws_name, "path": ws_path }) },
+                        "tpsDurationMs": row.streaming_ms,
+                        "costUsd": row.cost_usd,
+                        "projectName": "",
+                        "projectPath": "",
+                        "project": Value::Null,
                     });
                     if has_error {
                         all_errors.push(req_val.clone());
@@ -2291,8 +2844,8 @@ pub fn build_powertools_dashboard_with_context(
 
     if cache_dirty {
         if let Some(cache_path) = ctx.cache_path.as_deref() {
-            // 控制缓存规模上限，仅保留活跃请求键（避免长期运行文件无限膨胀）
-            if account_cache.len() > 12_000 {
+            // 控制缓存规模上限，保留活跃与历史请求键（适配全历史统计规模）
+            if account_cache.len() > 100_000 {
                 let live_ids: std::collections::HashSet<&str> = all_requests
                     .iter()
                     .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
@@ -2969,5 +3522,71 @@ mod tests {
         assert_eq!(estimate_request_cost_usd("Gemini 4 Carbon (High)", 1_000_000, 0, 1_000_000), 24.0);
         assert_eq!(estimate_request_cost_usd("Gemini 4 Neon (High)", 1_000_000, 0, 1_000_000), 18.0);
         assert!(arr.iter().any(|r| r["model"] == "claude-opus-4-6"));
+    }
+
+    #[test]
+    fn percent_decode_workspace_uri_handles_chinese_and_windows_paths() {
+        let (name1, path1) = normalize_workspace_uri_to_path(
+            "file:///Users/demo/Code/%E7%A9%BA%E9%97%B4%E6%B8%85%E7%90%86/",
+        );
+        assert_eq!(name1, "空间清理");
+        assert_eq!(path1, "/Users/demo/Code/空间清理");
+
+        let (name2, path2) = normalize_workspace_uri_to_path(
+            "file:///Users/demo/%E4%B8%AD%E5%9B%BD%E5%B8%82%E5%9C%BA%E5%89%8D%E7%AB%AF%E9%A1%B9%E7%9B%AE",
+        );
+        assert_eq!(name2, "中国市场前端项目");
+        assert_eq!(path2, "/Users/demo/中国市场前端项目");
+
+        let (name3, path3) =
+            normalize_workspace_uri_to_path("file:///c%3A/Work/My%20Repo/%E6%B5%8B%E8%AF%95");
+        assert_eq!(name3, "测试");
+        assert_eq!(path3, "c:/Work/My Repo/测试");
+
+        // 非法 %ZZ 序列安全保底原文
+        let (name4, _) = normalize_workspace_uri_to_path("file:///tmp/100%ZZ_keep");
+        assert_eq!(name4, "100%ZZ_keep");
+    }
+
+    #[test]
+    fn ledger_archive_reader_parses_historical_calls_with_ms_timestamps() {
+        let tmp = std::env::temp_dir().join(format!(
+            "agy-route-ledger-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let ledger_path = tmp.join("2026-10.json");
+        fs::write(
+            &ledger_path,
+            serde_json::to_string(&json!({
+                "version": 1,
+                "calls": {
+                    "c1": {
+                        "callId": "c1",
+                        "cascadeId": "conv-old-1",
+                        "modelLabel": "Gemini 4 Neon (High)",
+                        "inputTokens": 1000,
+                        "cacheReadTokens": 500,
+                        "outputTokens": 200,
+                        "costUSD": 0.006,
+                        "timestamp": 1791449028000i64
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let rows = read_ledger_json_cached(&ledger_path);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].call_id, "c1");
+        assert_eq!(rows[0].conv_id, "conv-old-1");
+        assert_eq!(rows[0].input_tokens, 1000);
+        assert_eq!(rows[0].cache_read_tokens, 500);
+        assert_eq!(rows[0].output_tokens, 200);
+        assert_eq!(rows[0].ts_ms, 1791449028000.0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

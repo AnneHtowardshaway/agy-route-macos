@@ -577,10 +577,20 @@ export function distributionDevices(deviceStats = [], limit = 5) {
   return entries;
 }
 
+function decodePercentSafe(raw) {
+  const s = String(raw || '');
+  if (!/%[0-9a-fA-F]{2}/.test(s)) return s;
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 export function projectIdentity(request) {
-  const trimmedPath = String(request?.projectPath || '').trim().replace(/\\/g, '/');
+  const trimmedPath = decodePercentSafe(String(request?.projectPath || '').trim()).replace(/\\/g, '/');
   const rawPath = trimmedPath.length > 1 ? trimmedPath.replace(/\/+$/, '') : trimmedPath;
-  const rawName = String(request?.projectName || '').trim();
+  const rawName = decodePercentSafe(String(request?.projectName || '').trim());
   if (!rawPath && !rawName) {
     return { id: '__unassigned__', name: '', path: '', unassigned: true };
   }
