@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PASTE_FILE_MAX_BYTES: usize = 32 * 1024 * 1024;
+pub const NATIVE_UI_PLUGIN_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const NATIVE_UI_PLUGIN_ENV: &str = "AGY_ROUTE_NATIVE_UI_DIR";
 pub const HOST_BINDING_NAME: &str = "__agyPowertoolsHost";
 pub const PASTE_BINDING_NAME: &str = "__agyPowertoolsPasteHost";
 
@@ -27,13 +29,57 @@ const MOD_FONTS: &str = include_str!("../../assets/native_ui/native-fonts.js");
 const MOD_PANELS: &str = include_str!("../../assets/native_ui/native-panels.js");
 const MOD_UI: &str = include_str!("../../assets/native_ui/native-ui.js");
 
+const BUILTIN_NATIVE_UI_FILES: &[(&str, &str)] = &[
+    ("dashboard.mjs", MOD_DASHBOARD),
+    ("cache.mjs", MOD_CACHE),
+    ("account-helpers.mjs", MOD_ACCOUNT_HELPERS),
+    ("zh-tw.mjs", MOD_ZH_TW),
+    ("native-bindings.js", MOD_BINDINGS),
+    ("native-client.js", MOD_CLIENT),
+    ("native-i18n.js", MOD_I18N),
+    ("calendar-vendor.js", MOD_CALENDAR),
+    ("native-fonts.js", MOD_FONTS),
+    ("native-panels.js", MOD_PANELS),
+    ("native-ui.js", MOD_UI),
+];
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct NativeUiPluginStatus {
+    pub dir: String,
+    pub env_override: bool,
+    pub enabled: bool,
+    pub version: Option<String>,
+    pub note: Option<String>,
+    pub overridden_files: Vec<String>,
+    pub has_patch_script: bool,
+    pub bundle_hash: String,
+}
+
+impl NativeUiPluginStatus {
+    pub fn has_external_overrides(&self) -> bool {
+        self.enabled && (!self.overridden_files.is_empty() || self.has_patch_script)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeUiPluginExport {
+    pub dir: PathBuf,
+    pub written_files: usize,
+    pub skipped_files: usize,
+}
+
+#[derive(Clone)]
 struct AssembledBundle {
     dashboard: String,
     cache: String,
     account_helpers: String,
     zh_tw: String,
+    bindings: String,
     scripts: String,
     bundle_hash: String,
+    overridden_files: Vec<String>,
+    has_patch_script: bool,
+    using_external: bool,
 }
 
 fn fnv1a_hex16(parts: &[&str]) -> String {
@@ -49,46 +95,334 @@ fn fnv1a_hex16(parts: &[&str]) -> String {
     format!("{:08x}{:08x}", (h1 ^ (h1 >> 32)) as u32, (h2 ^ (h2 >> 32)) as u32)
 }
 
+fn assemble_bundle_parts(
+    dashboard_raw: &str,
+    cache_raw: &str,
+    account_helpers_raw: &str,
+    zh_tw_raw: &str,
+    bindings_raw: &str,
+    client_raw: &str,
+    i18n_raw: &str,
+    calendar_raw: &str,
+    fonts_raw: &str,
+    panels_raw: &str,
+    ui_raw: &str,
+    patch_raw: Option<&str>,
+    overridden_files: Vec<String>,
+) -> AssembledBundle {
+    let dashboard = dashboard_raw.replace("export function", "function");
+    let cache = cache_raw.replace("export function", "function");
+    let account_helpers = account_helpers_raw.replace("export function", "function");
+    let zh_tw = zh_tw_raw.replace("export function", "function");
+    let mut script_parts = vec![
+        client_raw.to_string(),
+        i18n_raw.to_string(),
+        calendar_raw.to_string(),
+        fonts_raw.to_string(),
+        panels_raw.to_string(),
+        ui_raw.to_string(),
+    ];
+    let has_patch_script = patch_raw
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if let Some(patch) = patch_raw.filter(|s| !s.trim().is_empty()) {
+        script_parts.push(format!(
+            ";\n/* agy-route external plugin-patch.js */\n;(() => {{\n{patch}\n}})();"
+        ));
+    }
+    let scripts = script_parts.join("\n");
+    let bundle_hash = fnv1a_hex16(&[
+        PLUGIN_VERSION,
+        &dashboard,
+        &cache,
+        &account_helpers,
+        &zh_tw,
+        bindings_raw,
+        &scripts,
+    ]);
+    let using_external = !overridden_files.is_empty() || has_patch_script;
+    AssembledBundle {
+        dashboard,
+        cache,
+        account_helpers,
+        zh_tw,
+        bindings: bindings_raw.to_string(),
+        scripts,
+        bundle_hash,
+        overridden_files,
+        has_patch_script,
+        using_external,
+    }
+}
+
 fn bundle() -> &'static AssembledBundle {
     static BUNDLE: OnceLock<AssembledBundle> = OnceLock::new();
     BUNDLE.get_or_init(|| {
-        let dashboard = MOD_DASHBOARD.replace("export function", "function");
-        let cache = MOD_CACHE.replace("export function", "function");
-        let account_helpers = MOD_ACCOUNT_HELPERS.replace("export function", "function");
-        let zh_tw = MOD_ZH_TW.replace("export function", "function");
-        let scripts = [
+        assemble_bundle_parts(
+            MOD_DASHBOARD,
+            MOD_CACHE,
+            MOD_ACCOUNT_HELPERS,
+            MOD_ZH_TW,
+            MOD_BINDINGS,
             MOD_CLIENT,
             MOD_I18N,
             MOD_CALENDAR,
             MOD_FONTS,
             MOD_PANELS,
             MOD_UI,
-        ]
-        .join("\n");
-
-        let bundle_hash = fnv1a_hex16(&[
-            PLUGIN_VERSION,
-            &dashboard,
-            &cache,
-            &account_helpers,
-            &zh_tw,
-            MOD_BINDINGS,
-            &scripts,
-        ]);
-
-        AssembledBundle {
-            dashboard,
-            cache,
-            account_helpers,
-            zh_tw,
-            scripts,
-            bundle_hash,
-        }
+            None,
+            Vec::new(),
+        )
     })
 }
 
 pub fn native_bundle_hash() -> &'static str {
     &bundle().bundle_hash
+}
+
+/// 解析外置 `native_ui` 插件包目录（优先环境变量 `AGY_ROUTE_NATIVE_UI_DIR`，默认 `powertools-data/native-ui-plugin/`）。
+pub fn resolve_native_ui_plugin_dir(data_dir: &Path) -> (PathBuf, bool) {
+    if let Ok(raw) = std::env::var(NATIVE_UI_PLUGIN_ENV) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return (PathBuf::from(trimmed), true);
+        }
+    }
+    (powertools_data_dir(data_dir).join("native-ui-plugin"), false)
+}
+
+fn read_plugin_manifest(plugin_dir: &Path) -> (bool, Option<String>, Option<String>) {
+    let manifest_path = plugin_dir.join("manifest.json");
+    let Ok(raw) = fs::read_to_string(&manifest_path) else {
+        return (true, None, None);
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        tracing::warn!(path = %manifest_path.display(), "native-ui-plugin manifest.json 解析失败，按默认启用处理");
+        return (true, None, None);
+    };
+    let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true);
+    let version = v
+        .get("version")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let note = v
+        .get("note")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    (enabled, version, note)
+}
+
+fn read_safe_plugin_file(plugin_dir: &Path, filename: &str) -> Option<String> {
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+        return None;
+    }
+    let path = plugin_dir.join(filename);
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if meta.len() == 0 || meta.len() as usize > NATIVE_UI_PLUGIN_FILE_MAX_BYTES {
+        tracing::warn!(
+            path = %path.display(),
+            bytes = meta.len(),
+            "忽略异常大小的外置 native_ui 插件文件（已回退内置模块）"
+        );
+        return None;
+    }
+    match fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => Some(text),
+        Ok(_) => None,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "读取外置 native_ui 插件文件失败（已回退内置模块）");
+            None
+        }
+    }
+}
+
+fn resolve_bundle_for(data_dir: &Path) -> (AssembledBundle, NativeUiPluginStatus) {
+    let (plugin_dir, env_override) = resolve_native_ui_plugin_dir(data_dir);
+    let builtin = bundle();
+    if !plugin_dir.is_dir() {
+        let status = NativeUiPluginStatus {
+            dir: plugin_dir.display().to_string(),
+            env_override,
+            enabled: true,
+            version: None,
+            note: None,
+            overridden_files: Vec::new(),
+            has_patch_script: false,
+            bundle_hash: builtin.bundle_hash.clone(),
+        };
+        return (builtin.clone(), status);
+    }
+
+    let (enabled, version, note) = read_plugin_manifest(&plugin_dir);
+    if !enabled {
+        let status = NativeUiPluginStatus {
+            dir: plugin_dir.display().to_string(),
+            env_override,
+            enabled: false,
+            version,
+            note,
+            overridden_files: Vec::new(),
+            has_patch_script: false,
+            bundle_hash: builtin.bundle_hash.clone(),
+        };
+        return (builtin.clone(), status);
+    }
+
+    let mut overridden_files = Vec::new();
+    let mut load_mod = |name: &str, fallback: &str| -> String {
+        if let Some(ext) = read_safe_plugin_file(&plugin_dir, name) {
+            overridden_files.push(name.to_string());
+            ext
+        } else {
+            fallback.to_string()
+        }
+    };
+
+    let dashboard_raw = load_mod("dashboard.mjs", MOD_DASHBOARD);
+    let cache_raw = load_mod("cache.mjs", MOD_CACHE);
+    let account_helpers_raw = load_mod("account-helpers.mjs", MOD_ACCOUNT_HELPERS);
+    let zh_tw_raw = load_mod("zh-tw.mjs", MOD_ZH_TW);
+    let bindings_raw = load_mod("native-bindings.js", MOD_BINDINGS);
+    let client_raw = load_mod("native-client.js", MOD_CLIENT);
+    let i18n_raw = load_mod("native-i18n.js", MOD_I18N);
+    let calendar_raw = load_mod("calendar-vendor.js", MOD_CALENDAR);
+    let fonts_raw = load_mod("native-fonts.js", MOD_FONTS);
+    let panels_raw = load_mod("native-panels.js", MOD_PANELS);
+    let ui_raw = load_mod("native-ui.js", MOD_UI);
+    let patch_raw = read_safe_plugin_file(&plugin_dir, "plugin-patch.js");
+
+    let assembled = if overridden_files.is_empty() && patch_raw.is_none() {
+        builtin.clone()
+    } else {
+        assemble_bundle_parts(
+            &dashboard_raw,
+            &cache_raw,
+            &account_helpers_raw,
+            &zh_tw_raw,
+            &bindings_raw,
+            &client_raw,
+            &i18n_raw,
+            &calendar_raw,
+            &fonts_raw,
+            &panels_raw,
+            &ui_raw,
+            patch_raw.as_deref(),
+            overridden_files.clone(),
+        )
+    };
+
+    let status = NativeUiPluginStatus {
+        dir: plugin_dir.display().to_string(),
+        env_override,
+        enabled: true,
+        version,
+        note,
+        overridden_files: assembled.overridden_files.clone(),
+        has_patch_script: assembled.has_patch_script,
+        bundle_hash: assembled.bundle_hash.clone(),
+    };
+    (assembled, status)
+}
+
+pub fn inspect_native_ui_plugin(data_dir: &Path) -> NativeUiPluginStatus {
+    resolve_bundle_for(data_dir).1
+}
+
+pub fn native_bundle_hash_for(data_dir: &Path) -> String {
+    resolve_bundle_for(data_dir).1.bundle_hash
+}
+
+pub fn set_native_ui_plugin_enabled(
+    data_dir: &Path,
+    enabled: bool,
+) -> std::io::Result<NativeUiPluginStatus> {
+    let (plugin_dir, _) = resolve_native_ui_plugin_dir(data_dir);
+    fs::create_dir_all(&plugin_dir)?;
+    let manifest_path = plugin_dir.join("manifest.json");
+    let mut obj = fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert("enabled".into(), Value::Bool(enabled));
+    obj.entry("baseAppVersion".to_string())
+        .or_insert_with(|| Value::String(PLUGIN_VERSION.to_string()));
+    let text = serde_json::to_string_pretty(&Value::Object(obj))
+        .unwrap_or_else(|_| format!("{{\"enabled\":{enabled}}}\n"));
+    fs::write(&manifest_path, format!("{text}\n"))?;
+    Ok(inspect_native_ui_plugin(data_dir))
+}
+
+pub fn export_builtin_native_ui_plugin(
+    data_dir: &Path,
+    overwrite: bool,
+) -> std::io::Result<NativeUiPluginExport> {
+    let (plugin_dir, _) = resolve_native_ui_plugin_dir(data_dir);
+    fs::create_dir_all(&plugin_dir)?;
+    let mut written_files = 0usize;
+    let mut skipped_files = 0usize;
+
+    for (name, content) in BUILTIN_NATIVE_UI_FILES {
+        let dest = plugin_dir.join(name);
+        if dest.exists() && !overwrite {
+            skipped_files += 1;
+            continue;
+        }
+        fs::write(&dest, content)?;
+        written_files += 1;
+    }
+
+    let manifest_path = plugin_dir.join("manifest.json");
+    if overwrite || !manifest_path.exists() {
+        let manifest = json!({
+            "enabled": true,
+            "version": format!("{PLUGIN_VERSION}-external"),
+            "baseAppVersion": PLUGIN_VERSION,
+            "note": "外置 native_ui 热加载插件包：修改任意 JS/MJS 或新增 plugin-patch.js 后，3 秒内自动热生效，无需重新打包 agy-route.app"
+        });
+        fs::write(
+            &manifest_path,
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&manifest).unwrap_or_default()
+            ),
+        )?;
+        written_files += 1;
+    } else {
+        skipped_files += 1;
+    }
+
+    let readme_path = plugin_dir.join("README.txt");
+    if overwrite || !readme_path.exists() {
+        let guide = concat!(
+            "agy-route 外置 native_ui 前端热加载插件目录\n",
+            "========================================\n",
+            "1. 仅需保留/修改你要覆盖的文件（例如 native-ui.js / native-bindings.js / native-panels.js），\n",
+            "   未放入的模块会自动使用 agy-route 内置默认版本。\n",
+            "2. 也可仅放置轻量补丁文件 plugin-patch.js，在内置脚本加载后追加运行。\n",
+            "3. 保存修改后，运行中的 agy-route 会在 3 秒内自动检测变化并热重注入 Antigravity 页面，\n",
+            "   无需重新编译 Rust，也无需重新打包或重启 agy-route.app。\n",
+            "4. 若外置脚本存在语法或兼容异常，agy-route 会自动回退内置默认版并弹出提醒，不会导致白屏。\n",
+            "5. 将 manifest.json 中 \"enabled\" 设为 false 可一键停用外置覆盖并恢复内置默认包。\n"
+        );
+        fs::write(&readme_path, guide)?;
+        written_files += 1;
+    } else {
+        skipped_files += 1;
+    }
+
+    Ok(NativeUiPluginExport {
+        dir: plugin_dir,
+        written_files,
+        skipped_files,
+    })
 }
 
 /// 等价于 `/(?:\b(?:var|const|let)\s+|[,;])([A-Za-z_$][\w$]*)\s*=|\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(/g`，
@@ -528,7 +862,7 @@ pub fn save_custom_css(data_dir: &Path, css: &str) -> std::io::Result<()> {
     fs::write(pt_dir.join("custom.css"), css)
 }
 
-/// 组装 100% 兼容原版 `nativeSource(...)` 的浏览器注入代码。
+/// 组装 100% 兼容原版 `nativeSource(...)` 的浏览器注入代码（内置默认包）。
 pub fn build_native_source(
     origin: &str,
     declared_names: &[String],
@@ -536,7 +870,46 @@ pub fn build_native_source(
     custom_css: &str,
     custom_css_revision: u64,
 ) -> String {
-    let b = bundle();
+    build_native_source_with_bundle(
+        bundle(),
+        origin,
+        declared_names,
+        settings_obj,
+        custom_css,
+        custom_css_revision,
+    )
+}
+
+/// 组装带外置 `native_ui` 插件热覆盖能力的浏览器注入代码，同时返回实际生效的插件元状态（用于回滚判定与日志）。
+pub fn build_native_source_for(
+    data_dir: &Path,
+    origin: &str,
+    declared_names: &[String],
+    settings_obj: &Value,
+    custom_css: &str,
+    custom_css_revision: u64,
+) -> (String, NativeUiPluginStatus, bool) {
+    let (resolved, status) = resolve_bundle_for(data_dir);
+    let using_external = resolved.using_external;
+    let source = build_native_source_with_bundle(
+        &resolved,
+        origin,
+        declared_names,
+        settings_obj,
+        custom_css,
+        custom_css_revision,
+    );
+    (source, status, using_external)
+}
+
+fn build_native_source_with_bundle(
+    b: &AssembledBundle,
+    origin: &str,
+    declared_names: &[String],
+    settings_obj: &Value,
+    custom_css: &str,
+    custom_css_revision: u64,
+) -> String {
     let aliases = [
         "B",
         "HC",
@@ -640,7 +1013,7 @@ globalThis.__agyNativeBootPending=true;
         cache = b.cache,
         account_helpers = b.account_helpers,
         zh_tw = b.zh_tw,
-        bindings = MOD_BINDINGS,
+        bindings = b.bindings,
         scripts = b.scripts,
     )
 }
@@ -759,6 +1132,71 @@ mod tests {
         assert_eq!(patched["customCssEnabled"], Value::Bool(false));
         assert_eq!(patched["autoAllow"], Value::Bool(false));
         assert_eq!(patched["accountSwitcher"], Value::Bool(false));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn external_native_ui_plugin_hot_overrides_patch_toggle_and_export() {
+        let tmp = std::env::temp_dir().join(format!(
+            "agy-route-native-ui-plugin-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let builtin_hash = native_bundle_hash().to_string();
+        let st0 = inspect_native_ui_plugin(&tmp);
+        assert_eq!(st0.bundle_hash, builtin_hash);
+        assert!(!st0.has_external_overrides());
+
+        // 1. 仅放单文件覆盖 + 轻量 plugin-patch.js
+        let plugin_dir = powertools_data_dir(&tmp).join("native-ui-plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::write(
+            plugin_dir.join("native-panels.js"),
+            format!("{MOD_PANELS}\n// external-panel-marker\n"),
+        )
+        .unwrap();
+        fs::write(
+            plugin_dir.join("plugin-patch.js"),
+            "globalThis.__agyExternalPatchLoaded = true;",
+        )
+        .unwrap();
+
+        let (src, st1, using_ext) = build_native_source_for(
+            &tmp,
+            "http://127.0.0.1:12345",
+            &["HC".into()],
+            &default_powertools_settings(),
+            "",
+            0,
+        );
+        assert!(using_ext);
+        assert!(st1.has_external_overrides());
+        assert_eq!(st1.overridden_files, vec!["native-panels.js"]);
+        assert!(st1.has_patch_script);
+        assert_ne!(st1.bundle_hash, builtin_hash);
+        assert!(src.contains("// external-panel-marker"));
+        assert!(src.contains("globalThis.__agyExternalPatchLoaded = true;"));
+
+        // 2. manifest.json enabled=false 时瞬切回内置兜底（零删文件）
+        let st_off = set_native_ui_plugin_enabled(&tmp, false).unwrap();
+        assert!(!st_off.enabled);
+        assert!(!st_off.has_external_overrides());
+        assert_eq!(st_off.bundle_hash, builtin_hash);
+
+        let st_on = set_native_ui_plugin_enabled(&tmp, true).unwrap();
+        assert!(st_on.enabled);
+        assert!(st_on.has_external_overrides());
+        assert_eq!(st_on.bundle_hash, st1.bundle_hash);
+
+        // 3. 导出模板尊重 overwrite=false（不覆盖已有自定义 native-panels.js）
+        let exp = export_builtin_native_ui_plugin(&tmp, false).unwrap();
+        assert!(exp.written_files >= 11);
+        assert!(exp.skipped_files >= 2); // native-panels.js + manifest.json
+        let kept = fs::read_to_string(plugin_dir.join("native-panels.js")).unwrap();
+        assert!(kept.contains("// external-panel-marker"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

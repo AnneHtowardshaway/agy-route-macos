@@ -27,9 +27,9 @@ use crate::core::models::{
 };
 use crate::core::powertools_bundle::{
     HOST_BINDING_NAME, PASTE_BINDING_NAME, PLUGIN_VERSION, build_native_source,
-    declared_native_names, default_fx_rates_json, default_powertools_settings, load_custom_css,
-    load_powertools_settings, native_bundle_hash, powertools_data_dir, save_custom_css,
-    save_powertools_settings_patch,
+    build_native_source_for, declared_native_names, default_fx_rates_json,
+    default_powertools_settings, load_custom_css, load_powertools_settings, native_bundle_hash_for,
+    powertools_data_dir, save_custom_css, save_powertools_settings_patch,
 };
 use crate::core::process::{ide_shortcut_path, is_ide_shortcut_installed};
 use crate::core::session_telemetry::{
@@ -58,6 +58,7 @@ pub struct PowertoolsHostHandle {
     connected: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
     stop_tx: watch::Sender<bool>,
+    reload_tx: watch::Sender<u64>,
     active_targets: Arc<Mutex<HashMap<String, CdpClient>>>,
 }
 
@@ -72,6 +73,12 @@ impl PowertoolsHostHandle {
 
     pub fn stop(&self) {
         let _ = self.stop_tx.send(true);
+    }
+
+    /// 立即触发一次前端插件包热重载（无需重启 `agy-route` 或 Antigravity）。
+    pub fn trigger_reload(&self) {
+        let next = self.reload_tx.borrow().wrapping_add(1);
+        let _ = self.reload_tx.send(next);
     }
 
     /// 将最新配置（自动换号开关、触发阈值、执行模式、分组等）实时推送给所有已注入的 Antigravity 页面。
@@ -265,6 +272,7 @@ pub fn spawn_powertools_host(callbacks: HostCallbacks) -> PowertoolsHostHandle {
     let css_revision = Arc::new(AtomicU64::new(1));
     let state_rev = Arc::new(AtomicU64::new(1));
     let (stop_tx, mut stop_rx) = watch::channel(false);
+    let (reload_tx, mut reload_rx) = watch::channel(0u64);
 
     let active_targets: Arc<Mutex<HashMap<String, CdpClient>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -273,140 +281,181 @@ pub fn spawn_powertools_host(callbacks: HostCallbacks) -> PowertoolsHostHandle {
         connected: connected.clone(),
         enabled: enabled.clone(),
         stop_tx,
+        reload_tx,
         active_targets: active_targets.clone(),
     };
 
     tokio::spawn(async move {
         let mut was_enabled = enabled.load(Ordering::SeqCst);
+        let mut last_bundle_hash = native_bundle_hash_for(callbacks.store.data_dir());
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // 按 target.id 维护失败退避 (failures, next_retry_at)，避免注入失败时每 3s 重连风暴
         let mut backoff: HashMap<String, (u32, std::time::Instant)> = HashMap::new();
 
         loop {
+            let mut manual_reload = false;
             tokio::select! {
                 res = stop_rx.changed() => {
                     if res.is_err() || *stop_rx.borrow() {
                         break;
                     }
                 }
-                _ = interval.tick() => {
-                    let cur_enabled = enabled.load(Ordering::SeqCst);
-                    if !cur_enabled {
-                        if was_enabled || !active_targets.lock().await.is_empty() {
-                            let drained: Vec<CdpClient> = active_targets
-                                .lock()
-                                .await
-                                .drain()
-                                .map(|(_, c)| c)
-                                .collect();
-                            for c in drained {
-                                c.eval_fire_and_forget(
-                                    "(() => { try { globalThis.__agyPowertools?.dispose?.(); } catch {} try { globalThis.__agyLocalization?.dispose?.(); } catch {} })()",
-                                    None,
-                                )
-                                .await;
-                                c.close();
-                            }
-                            let _ = dispose_page_overlay_surfaces().await;
-                        }
-                        connected.store(false, Ordering::SeqCst);
-                        was_enabled = false;
-                        continue;
+                res = reload_rx.changed() => {
+                    if res.is_err() {
+                        break;
                     }
-                    was_enabled = true;
+                    manual_reload = true;
+                }
+                _ = interval.tick() => {}
+            }
 
-                    // 清理已断开的连接
-                    {
-                        let mut map = active_targets.lock().await;
-                        map.retain(|_, c| !c.is_closed());
-                    }
-
-                    let targets = match list_hub_page_targets().await {
-                        Ok(list) => list,
-                        Err(_) => {
-                            connected.store(false, Ordering::SeqCst);
-                            continue;
-                        }
-                    };
-
-                    let live_ids: HashSet<String> = targets.iter().map(|t| t.id.clone()).collect();
-                    {
-                        let mut map = active_targets.lock().await;
-                        let stale_keys: Vec<String> = map
-                            .keys()
-                            .filter(|k| !live_ids.contains(*k))
-                            .cloned()
-                            .collect();
-                        for k in stale_keys {
-                            if let Some(c) = map.remove(&k) {
-                                c.close();
-                            }
-                        }
-                    }
-
-                    backoff.retain(|id, _| live_ids.contains(id));
-
-                    for target in targets {
-                        if active_targets.lock().await.contains_key(&target.id) {
-                            backoff.remove(&target.id);
-                            continue;
-                        }
-                        let now_inst = std::time::Instant::now();
-                        if let Some((_, next_try)) = backoff.get(&target.id) {
-                            if now_inst < *next_try {
-                                continue;
-                            }
-                        }
-                        match attach_target_session(
-                            target.clone(),
-                            callbacks.clone(),
-                            css_revision.clone(),
-                            state_rev.clone(),
-                            active_targets.clone(),
-                            connected.clone(),
-                        )
+            let cur_enabled = enabled.load(Ordering::SeqCst);
+            if !cur_enabled {
+                if was_enabled || !active_targets.lock().await.is_empty() {
+                    let drained: Vec<CdpClient> = active_targets
+                        .lock()
                         .await
-                        {
-                            Ok(client) => {
-                                backoff.remove(&target.id);
-                                active_targets.lock().await.insert(target.id.clone(), client);
-                                connected.store(true, Ordering::SeqCst);
-                                tracing::info!(
-                                    url = %target.url,
-                                    bundle = native_bundle_hash(),
-                                    "attached pure-Rust Powertools CDP host"
-                                );
-                            }
-                            Err(err) => {
-                                let fails = backoff
-                                    .get(&target.id)
-                                    .map(|(n, _)| n.saturating_add(1))
-                                    .unwrap_or(1);
-                                let delay_secs = match fails {
-                                    1 => 6,
-                                    2 => 15,
-                                    3 => 30,
-                                    _ => 60,
-                                };
-                                backoff.insert(
-                                    target.id.clone(),
-                                    (fails, std::time::Instant::now() + Duration::from_secs(delay_secs)),
-                                );
-                                tracing::debug!(
-                                    error = %err,
-                                    url = %target.url,
-                                    retry_in_secs = delay_secs,
-                                    "failed to attach pure-Rust Powertools CDP host"
-                                );
-                            }
-                        }
+                        .drain()
+                        .map(|(_, c)| c)
+                        .collect();
+                    for c in drained {
+                        c.eval_fire_and_forget(
+                            "(() => { try { globalThis.__agyPowertools?.dispose?.(); } catch {} try { globalThis.__agyLocalization?.dispose?.(); } catch {} })()",
+                            None,
+                        )
+                        .await;
+                        c.close();
                     }
+                    let _ = dispose_page_overlay_surfaces().await;
+                }
+                connected.store(false, Ordering::SeqCst);
+                was_enabled = false;
+                continue;
+            }
+            was_enabled = true;
 
-                    let has_any = !active_targets.lock().await.is_empty();
-                    connected.store(has_any, Ordering::SeqCst);
+            // 外置 native_ui 插件包变更感知或手动热重载：优雅卸载旧实例并立即以最新脚本重注
+            let cur_bundle_hash = native_bundle_hash_for(callbacks.store.data_dir());
+            if manual_reload || cur_bundle_hash != last_bundle_hash {
+                let changed_by_file = cur_bundle_hash != last_bundle_hash;
+                last_bundle_hash = cur_bundle_hash.clone();
+                backoff.clear();
+                let drained: Vec<CdpClient> = active_targets
+                    .lock()
+                    .await
+                    .drain()
+                    .map(|(_, c)| c)
+                    .collect();
+                if !drained.is_empty() {
+                    tracing::info!(
+                        bundle = %cur_bundle_hash,
+                        changed_by_file,
+                        manual_reload,
+                        targets = drained.len(),
+                        "hot-reloading Antigravity native_ui bundle"
+                    );
+                    for c in drained {
+                        c.eval_fire_and_forget(
+                            "(() => { try { globalThis.__agyPowertools?.dispose?.(); } catch {} try { delete globalThis.__agyNativeBootPending; } catch {} try { delete globalThis.__agyCompatibilityError; } catch {} })()",
+                            None,
+                        )
+                        .await;
+                        c.close();
+                    }
+                    tokio::time::sleep(Duration::from_millis(160)).await;
                 }
             }
+
+            // 清理已断开的连接
+            {
+                let mut map = active_targets.lock().await;
+                map.retain(|_, c| !c.is_closed());
+            }
+
+            let targets = match list_hub_page_targets().await {
+                Ok(list) => list,
+                Err(_) => {
+                    connected.store(false, Ordering::SeqCst);
+                    continue;
+                }
+            };
+
+            let live_ids: HashSet<String> = targets.iter().map(|t| t.id.clone()).collect();
+            {
+                let mut map = active_targets.lock().await;
+                let stale_keys: Vec<String> = map
+                    .keys()
+                    .filter(|k| !live_ids.contains(*k))
+                    .cloned()
+                    .collect();
+                for k in stale_keys {
+                    if let Some(c) = map.remove(&k) {
+                        c.close();
+                    }
+                }
+            }
+
+            backoff.retain(|id, _| live_ids.contains(id));
+
+            for target in targets {
+                if active_targets.lock().await.contains_key(&target.id) {
+                    backoff.remove(&target.id);
+                    continue;
+                }
+                let now_inst = std::time::Instant::now();
+                if let Some((_, next_try)) = backoff.get(&target.id) {
+                    if now_inst < *next_try {
+                        continue;
+                    }
+                }
+                match attach_target_session(
+                    target.clone(),
+                    callbacks.clone(),
+                    css_revision.clone(),
+                    state_rev.clone(),
+                    active_targets.clone(),
+                    connected.clone(),
+                )
+                .await
+                {
+                    Ok(client) => {
+                        backoff.remove(&target.id);
+                        active_targets.lock().await.insert(target.id.clone(), client);
+                        connected.store(true, Ordering::SeqCst);
+                        tracing::info!(
+                            url = %target.url,
+                            bundle = %last_bundle_hash,
+                            "attached pure-Rust Powertools CDP host"
+                        );
+                    }
+                    Err(err) => {
+                        let fails = backoff
+                            .get(&target.id)
+                            .map(|(n, _)| n.saturating_add(1))
+                            .unwrap_or(1);
+                        let delay_secs = match fails {
+                            1 => 6,
+                            2 => 15,
+                            3 => 30,
+                            _ => 60,
+                        };
+                        backoff.insert(
+                            target.id.clone(),
+                            (fails, std::time::Instant::now() + Duration::from_secs(delay_secs)),
+                        );
+                        tracing::debug!(
+                            error = %err,
+                            url = %target.url,
+                            retry_in_secs = delay_secs,
+                            "failed to attach pure-Rust Powertools CDP host"
+                        );
+                    }
+                }
+            }
+
+            let has_any = !active_targets.lock().await.is_empty();
+            connected.store(has_any, Ordering::SeqCst);
         }
 
         // 退出时温和断开（卸载脚本避免孤儿绑定）
@@ -546,7 +595,18 @@ async fn attach_target_session_inner(
     let pt_settings = load_powertools_settings(callbacks.store.data_dir(), &app_settings);
     let custom_css = load_custom_css(callbacks.store.data_dir());
     let rev = css_revision.load(Ordering::SeqCst);
-    let source = build_native_source(&target.origin, &declared_names, &pt_settings, &custom_css, rev);
+    let (primary_source, plugin_status, using_external) = build_native_source_for(
+        callbacks.store.data_dir(),
+        &target.origin,
+        &declared_names,
+        &pt_settings,
+        &custom_css,
+        rev,
+    );
+    let fallback_source = using_external.then(|| {
+        build_native_source(&target.origin, &declared_names, &pt_settings, &custom_css, rev)
+    });
+    let toast_cb = callbacks.on_toast.clone();
 
     // 先启动该窗口专属的 CDP 事件监听循环，确保注入脚本首帧发起的 `native.bridgeScope` / `native.installScopeHooks` 可立即得到响应
     let client_for_loop = client.clone();
@@ -630,41 +690,86 @@ async fn attach_target_session_inner(
         connected.store(!map.is_empty(), Ordering::SeqCst);
     });
 
-    let eval_res = client
-        .send(
-            "Runtime.evaluate",
-            json!({ "expression": source, "returnByValue": false }),
-            Duration::from_secs(8),
-        )
-        .await?;
-    if let Some(exc) = extract_cdp_exception(&eval_res) {
-        anyhow::bail!("Antigravity 前端注入脚本执行异常: {exc}");
-    }
-
-    // 检查 boot() 同步/异步阶段（含 native.bridgeScope 导出与 hook 安装）是否写入 __agyCompatibilityError
-    for attempt in 0..25 {
-        let probe_res = client
+    async fn eval_and_probe_native_source(client: &CdpClient, source: &str) -> Result<()> {
+        let eval_res = client
             .send(
                 "Runtime.evaluate",
-                json!({
-                    "expression": "({ pending: Boolean(globalThis.__agyNativeBootPending), compatError: String(globalThis.__agyCompatibilityError || '') })",
-                    "returnByValue": true
-                }),
-                Duration::from_secs(3),
+                json!({ "expression": source, "returnByValue": false }),
+                Duration::from_secs(8),
             )
             .await?;
-        let still_pending = check_injection_probe_state(&probe_res)?;
-        if !still_pending || attempt == 24 {
-            break;
+        if let Some(exc) = extract_cdp_exception(&eval_res) {
+            anyhow::bail!("Antigravity 前端注入脚本执行异常: {exc}");
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // 检查 boot() 同步/异步阶段（含 native.bridgeScope 导出与 hook 安装）是否写入 __agyCompatibilityError
+        for attempt in 0..25 {
+            let probe_res = client
+                .send(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": "({ pending: Boolean(globalThis.__agyNativeBootPending), compatError: String(globalThis.__agyCompatibilityError || '') })",
+                        "returnByValue": true
+                    }),
+                    Duration::from_secs(3),
+                )
+                .await?;
+            let still_pending = check_injection_probe_state(&probe_res)?;
+            if !still_pending || attempt == 24 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok(())
     }
+
+    let active_source = match eval_and_probe_native_source(client, &primary_source).await {
+        Ok(()) => {
+            if using_external {
+                tracing::info!(
+                    dir = %plugin_status.dir,
+                    overridden = ?plugin_status.overridden_files,
+                    has_patch = plugin_status.has_patch_script,
+                    bundle = %plugin_status.bundle_hash,
+                    "attached external native_ui plugin bundle"
+                );
+            }
+            primary_source
+        }
+        Err(ext_err) => {
+            if let Some(builtin_src) = fallback_source {
+                tracing::warn!(
+                    error = %ext_err,
+                    dir = %plugin_status.dir,
+                    "外置 native_ui 插件注入异常，自动回退内置默认前端包"
+                );
+                let _ = client
+                    .send(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "(() => { try { globalThis.__agyPowertools?.dispose?.(); } catch {} try { delete globalThis.__agyNativeBootPending; } catch {} try { delete globalThis.__agyCompatibilityError; } catch {} })()",
+                            "returnByValue": false
+                        }),
+                        Duration::from_secs(3),
+                    )
+                    .await;
+                eval_and_probe_native_source(client, &builtin_src).await?;
+                (toast_cb)(
+                    false,
+                    format!("外置前端插件注入失败，已自动回退内置版本：{ext_err}"),
+                );
+                builtin_src
+            } else {
+                return Err(ext_err);
+            }
+        }
+    };
 
     // 确认当前页面注入无异常后再注册 NewDocument 脚本，防止不兼容版本在重载时持续抛错
     let _ = client
         .send(
             "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": source }),
+            json!({ "source": active_source }),
             Duration::from_secs(5),
         )
         .await;
@@ -2144,7 +2249,14 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
     let app_settings = store.load_settings().unwrap_or_default();
     let pt_settings = load_powertools_settings(store.data_dir(), &app_settings);
     let custom_css = load_custom_css(store.data_dir());
-    let source = build_native_source(&target.origin, &declared_names, &pt_settings, &custom_css, 1);
+    let (source, _, _) = build_native_source_for(
+        store.data_dir(),
+        &target.origin,
+        &declared_names,
+        &pt_settings,
+        &custom_css,
+        1,
+    );
 
     // 临时响应 Antigravity 2.39.0+ 引导期作用域桥接 RPC
     let client_bridge = client.clone();
@@ -3039,12 +3151,14 @@ mod tests {
         .await
         .unwrap();
         let (stop_tx, _stop_rx) = watch::channel(false);
+        let (reload_tx, _reload_rx) = watch::channel(0u64);
         let active_targets = Arc::new(Mutex::new(HashMap::new()));
         active_targets.lock().await.insert("t1".into(), client);
         let handle = PowertoolsHostHandle {
             connected: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
             stop_tx,
+            reload_tx,
             active_targets,
         };
 

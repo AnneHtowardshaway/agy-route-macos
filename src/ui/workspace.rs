@@ -592,6 +592,7 @@ pub struct Workspace {
     pub auto_switch: AutoSwitchStatus,
     pub recommended_next: Option<AutoSwitchCandidate>,
     pub ide_shortcut_installed: bool,
+    pub native_ui_plugin: crate::core::powertools_bundle::NativeUiPluginStatus,
     pub autostart_enabled: bool,
     pub cli_shims: CliShimStatus,
     pub cli_statusline: crate::core::cli_statusline::StatuslineConfigStatus,
@@ -829,6 +830,7 @@ impl Workspace {
             auto_switch: AutoSwitchStatus::default(),
             recommended_next: None,
             ide_shortcut_installed: false,
+            native_ui_plugin: crate::core::powertools_bundle::NativeUiPluginStatus::default(),
             autostart_enabled: false,
             cli_shims: CliShimStatus::default(),
             cli_statusline: crate::core::cli_statusline::StatuslineConfigStatus::default(),
@@ -1314,6 +1316,7 @@ impl Workspace {
         self.auto_switch = snap.auto_switch;
         self.recommended_next = snap.recommended_next;
         self.ide_shortcut_installed = snap.ide_shortcut_installed;
+        self.native_ui_plugin = snap.native_ui_plugin;
         self.autostart_enabled = snap.autostart_enabled;
         self.cli_shims = snap.cli_shims;
         self.cli_statusline = snap.cli_statusline;

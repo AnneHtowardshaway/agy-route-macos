@@ -299,6 +299,14 @@ pub enum BackendCmd {
     BridgeRelayNext,
     /// 接力持棒：重新识别连接归属
     BridgeRelayRedetect,
+    /// 打开外置 native_ui 前端热加载插件目录
+    OpenNativeUiPluginDir,
+    /// 将内置 native_ui 前端模块导出至外置插件目录（便于免重打包修改）
+    ExportNativeUiPlugin { overwrite: bool },
+    /// 立即热重载前端插件包（无需重启 agy-route 或 Antigravity）
+    ReloadNativeUiPlugin,
+    /// 启用/停用外置 native_ui 插件覆盖（仅改 manifest.json，不删文件）
+    SetNativeUiPluginEnabled(bool),
     Shutdown,
 }
 
@@ -322,6 +330,7 @@ pub struct FullStateSnapshot {
     pub auto_switch: AutoSwitchStatus,
     pub recommended_next: Option<AutoSwitchCandidate>,
     pub ide_shortcut_installed: bool,
+    pub native_ui_plugin: crate::core::powertools_bundle::NativeUiPluginStatus,
     pub autostart_enabled: bool,
     pub cli_shims: crate::core::models::CliShimStatus,
     pub cli_statusline: crate::core::cli_statusline::StatuslineConfigStatus,
@@ -594,6 +603,8 @@ async fn collect_snapshot(
     .into_iter()
     .next();
     let ide_shortcut_installed = is_ide_shortcut_installed();
+    let native_ui_plugin =
+        crate::core::powertools_bundle::inspect_native_ui_plugin(store.data_dir());
     let autostart_enabled = is_autostart_enabled();
     let cli_shims = inspect_cli_shim_status(store.data_dir(), settings.cli_override_agy);
     let cli_statusline = crate::core::cli_statusline::inspect_statusline_config().unwrap_or_default();
@@ -610,6 +621,7 @@ async fn collect_snapshot(
         auto_switch,
         recommended_next,
         ide_shortcut_installed,
+        native_ui_plugin,
         autostart_enabled,
         cli_shims,
         cli_statusline,
@@ -1183,6 +1195,7 @@ async fn spawn_control_server(
                         "ide_force_http1": settings.ide_force_http1,
                         "ide_enhance_enabled": settings.ide_enhance_enabled,
                         "overlay_connected": overlay_connected,
+                        "native_ui_plugin": crate::core::powertools_bundle::inspect_native_ui_plugin(st.data_dir()),
                         "shortcut_installed": is_ide_shortcut_installed(),
                         "autostart_enabled": is_autostart_enabled(),
                         "ide_router": router,
@@ -1224,6 +1237,17 @@ async fn spawn_control_server(
                             }
                         }
                     }
+                } else if first.starts_with("POST /api/ide/overlay/reload") {
+                    host.trigger_reload();
+                    let plugin =
+                        crate::core::powertools_bundle::inspect_native_ui_plugin(st.data_dir());
+                    emit_state(&st, &b, &art, &tx).await;
+                    let payload = serde_json::json!({
+                        "ok": true,
+                        "message": "已触发前端插件包热重载",
+                        "native_ui_plugin": plugin,
+                    });
+                    json_http_response("200 OK", &payload.to_string())
                 } else if first.starts_with("POST /api/ide/takeover") {
                     match takeover_running_ide_inner(&st, &b, &art).await {
                         Ok(msg) => {
@@ -4060,6 +4084,100 @@ async fn run_backend_loop(
             }
             BackendCmd::BridgeRelayRedetect => {
                 spawn_relay_cmd(&store, &bridge, &auto_rt, &evt_tx, RelayCmd::Redetect);
+            }
+            BackendCmd::OpenNativeUiPluginDir => {
+                let (dir, _) =
+                    crate::core::powertools_bundle::resolve_native_ui_plugin_dir(store.data_dir());
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    let _ = evt_tx
+                        .send(BackendEvent::ToastErr(format!("创建插件目录失败: {e}")))
+                        .await;
+                } else {
+                    #[cfg(target_os = "macos")]
+                    let open_res = std::process::Command::new("open").arg(&dir).spawn();
+                    #[cfg(windows)]
+                    let open_res = std::process::Command::new("explorer").arg(&dir).spawn();
+                    #[cfg(all(not(windows), not(target_os = "macos")))]
+                    let open_res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    match open_res {
+                        Ok(_) => {
+                            let _ = evt_tx
+                                .send(BackendEvent::ToastOk(format!(
+                                    "已打开外置前端插件目录：{}",
+                                    dir.display()
+                                )))
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = evt_tx
+                                .send(BackendEvent::ToastErr(format!("打开目录失败: {e}")))
+                                .await;
+                        }
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::ExportNativeUiPlugin { overwrite } => {
+                match crate::core::powertools_bundle::export_builtin_native_ui_plugin(
+                    store.data_dir(),
+                    overwrite,
+                ) {
+                    Ok(exp) => {
+                        let msg = if exp.written_files > 0 {
+                            format!(
+                                "已导出 {} 个前端模板文件（跳过 {} 个已有文件）至 {}",
+                                exp.written_files,
+                                exp.skipped_files,
+                                exp.dir.display()
+                            )
+                        } else {
+                            format!("插件目录已有全部模板文件：{}", exp.dir.display())
+                        };
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                    }
+                    Err(e) => {
+                        let _ = evt_tx
+                            .send(BackendEvent::ToastErr(format!("导出插件模板失败: {e}")))
+                            .await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::ReloadNativeUiPlugin => {
+                pt_host.trigger_reload();
+                let st =
+                    crate::core::powertools_bundle::inspect_native_ui_plugin(store.data_dir());
+                let short_hash: String = st.bundle_hash.chars().take(8).collect();
+                let msg = if st.has_external_overrides() {
+                    let count = st.overridden_files.len() + usize::from(st.has_patch_script);
+                    format!("已触发外置前端插件热重载（覆盖 {count} 项 · #{short_hash}）")
+                } else {
+                    format!("已触发内置默认前端热重载（#{short_hash}）")
+                };
+                let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::SetNativeUiPluginEnabled(enabled) => {
+                match crate::core::powertools_bundle::set_native_ui_plugin_enabled(
+                    store.data_dir(),
+                    enabled,
+                ) {
+                    Ok(_) => {
+                        pt_host.trigger_reload();
+                        let msg = if enabled {
+                            "已启用外置前端插件覆盖并触发热重载"
+                        } else {
+                            "已暂停外置前端插件，自动切换回内置兜底版"
+                        };
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg.into())).await;
+                    }
+                    Err(e) => {
+                        let _ = evt_tx
+                            .send(BackendEvent::ToastErr(format!("更新插件开关失败: {e}")))
+                            .await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
             }
             BackendCmd::Shutdown => {
                 let _ = monitor_stop_tx.send(true);

@@ -1588,11 +1588,103 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
         }
         "overlay" => {
             let act = rest.get(1).map(String::as_str).unwrap_or("inject");
+            let json_mode = has_flag(rest, "--json");
             match act {
                 "dispose" | "off" | "remove" => {
                     dispose_page_overlay_surfaces().await?;
                     println!("[agy-route] 已从运行中的 Antigravity 页面卸载原生增强前端");
                     Ok(0)
+                }
+                "status" | "plugin" => {
+                    let st = crate::core::powertools_bundle::inspect_native_ui_plugin(
+                        store.data_dir(),
+                    );
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        let mode = if !st.enabled {
+                            "已停用外置（使用内置默认）"
+                        } else if st.has_external_overrides() {
+                            "外置插件热覆盖生效中"
+                        } else {
+                            "内置默认前端包（无外置覆盖）"
+                        };
+                        println!("[agy-route] 前端插件状态 : {mode}");
+                        println!("  插件目录   : {}", st.dir);
+                        println!("  BundleHash : {}", st.bundle_hash);
+                        if !st.overridden_files.is_empty() {
+                            println!("  覆盖模块   : {}", st.overridden_files.join(", "));
+                        }
+                        if st.has_patch_script {
+                            println!("  补丁脚本   : plugin-patch.js");
+                        }
+                    }
+                    Ok(0)
+                }
+                "export" => {
+                    let force = has_flag(rest, "--force");
+                    let exp = crate::core::powertools_bundle::export_builtin_native_ui_plugin(
+                        store.data_dir(),
+                        force,
+                    )?;
+                    println!(
+                        "[agy-route] 已导出 {} 个模板文件（跳过 {} 个已有文件）至 {}",
+                        exp.written_files,
+                        exp.skipped_files,
+                        exp.dir.display()
+                    );
+                    Ok(0)
+                }
+                "enable" | "disable" => {
+                    let want = act == "enable";
+                    let st = crate::core::powertools_bundle::set_native_ui_plugin_enabled(
+                        store.data_dir(),
+                        want,
+                    )?;
+                    if is_port_listening(settings.control_port) {
+                        let _ = daemon_http_request(
+                            settings.control_port,
+                            "POST",
+                            "/api/ide/overlay/reload",
+                            None,
+                            5,
+                        );
+                    }
+                    println!(
+                        "[agy-route] 已{}外置前端插件（hash {}）",
+                        if want { "启用" } else { "停用" },
+                        st.bundle_hash
+                    );
+                    Ok(0)
+                }
+                "reload" => {
+                    if is_port_listening(settings.control_port) {
+                        let (code, body) = daemon_http_request(
+                            settings.control_port,
+                            "POST",
+                            "/api/ide/overlay/reload",
+                            None,
+                            10,
+                        )?;
+                        let v: serde_json::Value =
+                            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({}));
+                        if code == 200 && v["ok"].as_bool() == Some(true) {
+                            let hash = v["native_ui_plugin"]["bundle_hash"]
+                                .as_str()
+                                .unwrap_or("-");
+                            println!("[agy-route] 已通知运行中的守护进程热重载前端插件包（hash {hash}）");
+                            return Ok(0);
+                        }
+                        bail!(
+                            "{}",
+                            v["error"].as_str().unwrap_or("热重载前端插件包失败")
+                        );
+                    } else {
+                        let status = probe_and_inject_once_cli(&store).await?;
+                        let hash = status["bundleHash"].as_str().unwrap_or("-");
+                        println!("[agy-route] 已直接热重注入前端插件包（hash {hash}）");
+                        Ok(0)
+                    }
                 }
                 _ => {
                     let status = probe_and_inject_once_cli(&store).await?;

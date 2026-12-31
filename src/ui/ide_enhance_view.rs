@@ -89,10 +89,32 @@ pub fn render_ide(
     let this_enhance = this.clone();
     let this_i18n = this.clone();
     let this_compact = this.clone();
+    let this_open_plugin = this.clone();
+    let this_export_plugin = this.clone();
+    let this_reload_plugin = this.clone();
+    let this_toggle_plugin = this.clone();
     let this_detect = this.clone();
     let this_browse = this.clone();
     let this_install_shortcut = this.clone();
     let this_remove_shortcut = this.clone();
+
+    let plugin_ext_active = ws.native_ui_plugin.has_external_overrides();
+    let plugin_enabled = ws.native_ui_plugin.enabled;
+    let plugin_ext_count =
+        ws.native_ui_plugin.overridden_files.len() + usize::from(ws.native_ui_plugin.has_patch_script);
+    let plugin_hash_short: String = ws.native_ui_plugin.bundle_hash.chars().take(8).collect();
+    let plugin_title = if !plugin_enabled {
+        format!("外置前端插件（已暂停 · 内置 #{plugin_hash_short}）")
+    } else if plugin_ext_active {
+        format!("外置前端插件（热覆盖 {plugin_ext_count} 项 · #{plugin_hash_short}）")
+    } else {
+        format!("外置前端插件（内置默认 · #{plugin_hash_short}）")
+    };
+    let plugin_dir_hint = if ws.native_ui_plugin.dir.is_empty() {
+        "powertools-data/native-ui-plugin（修改 JS 3秒内自动热重载，免重打包）".to_string()
+    } else {
+        ws.native_ui_plugin.dir.clone()
+    };
 
     v_flex()
         .id("client-ide-scroll")
@@ -225,6 +247,99 @@ pub fn render_ide(
                                     });
                                 })
                                 .child(toggle_switch(ws.settings.ide_compact_enabled, palette)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .mt(zpx(4.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
+                        .rounded_xl()
+                        .bg(palette.subtle_bg)
+                        .border_1()
+                        .border_color(palette.border)
+                        .items_center()
+                        .justify_between()
+                        .gap(zpx(10.))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .gap(zpx(2.))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(zpx(7.))
+                                        .child(status_dot(
+                                            if plugin_ext_active {
+                                                palette.status_ok
+                                            } else if !plugin_enabled {
+                                                palette.status_warn
+                                            } else {
+                                                palette.text_faint
+                                            },
+                                            plugin_ext_active,
+                                            7.,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(zpx(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .child(plugin_title),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(zpx(10.5))
+                                        .text_color(palette.text_muted)
+                                        .truncate()
+                                        .child(plugin_dir_hint),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(zpx(6.))
+                                .child(action_btn("btn-open-native-ui-plugin", "打开目录", palette).on_click(
+                                    move |_, _, cx| {
+                                        let _ = this_open_plugin.update(cx, |w, _| {
+                                            w.send_cmd(BackendCmd::OpenNativeUiPluginDir);
+                                        });
+                                    },
+                                ))
+                                .child(action_btn("btn-export-native-ui-plugin", "导出模板", palette).on_click(
+                                    move |_, _, cx| {
+                                        let _ = this_export_plugin.update(cx, |w, _| {
+                                            w.send_cmd(BackendCmd::ExportNativeUiPlugin { overwrite: false });
+                                        });
+                                    },
+                                ))
+                                .child(action_btn("btn-reload-native-ui-plugin", "热重载", palette).on_click(
+                                    move |_, _, cx| {
+                                        let _ = this_reload_plugin.update(cx, |w, _| {
+                                            w.send_cmd(BackendCmd::ReloadNativeUiPlugin);
+                                        });
+                                    },
+                                ))
+                                .when(plugin_ext_active || !plugin_enabled, |el| {
+                                    el.child(
+                                        action_btn(
+                                            "btn-toggle-native-ui-plugin",
+                                            if plugin_enabled { "停用外置" } else { "启用外置" },
+                                            palette,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let _ = this_toggle_plugin.update(cx, |w, _| {
+                                                w.send_cmd(BackendCmd::SetNativeUiPluginEnabled(
+                                                    !plugin_enabled,
+                                                ));
+                                            });
+                                        }),
+                                    )
+                                }),
                         ),
                 ),
         )
