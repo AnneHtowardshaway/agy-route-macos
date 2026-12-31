@@ -25,6 +25,8 @@
    - L3 默认启用单项目 20 条对话分页，末尾按需渲染「展示更多（还有 N 条）」（每次 +20）与「收起至 20 条」，自动兼容 L1 汉化按钮文本（`显示更多` / `查看全部 N 项`）、选中超页会话自动定位与超 97 条动态 CSS `order` 无碰撞重排，并同步更新 Studio `view-workshop.js` / `state-and-i18n.js` 开关文案。
 9. **L2 模型路由自定义瞬显 Tooltip（`l2-model-tooltip`）**
    - 根治 macOS Electron 0x0 fixed Shadow DOM 浮层内原生 HTML `title` 不弹出的问题：在 `telemetry-renderer.js` 同源 Shadow DOM 内渲染 `pointer-events: none` 自适应亮暗主题玻璃态浮层 `.mtip`，鼠标移入「请求明细」模型列或顶栏 Hover 速览卡底部「最近一次」行即刻展示期望请求、实际路由（`responseModel`）、完整路由与漂移状态（服务端未回传时亦清晰标注）。
+10. **Antigravity 2.43.1+ L3 侧边栏兼容修复（`l3-antigravity-243-compat`）**
+   - 在 `sidebar-sections-v220.js` 与 `ipc-sidebar-v220.js` 中放行 `rc~<machineId>~<uuid>` 远程主机复合 ID（含 `%7e` 编码归一），根治远程项目头与子会话被误判进底部「对话（standalone）」导致无法正常收展的问题；补齐 2.43+ 原生中文「再显示 N 项」分页按钮正则；并取消 L3 激活态下 `main-section-header` 强行 `position: sticky` 吸顶，杜绝滚动后遮挡工具栏与下方分区头并吞并点击。
 
 ## 独立调试与无损还原命令
 

@@ -35,6 +35,12 @@ import {
   L2_MODEL_TOOLTIP_SENTINEL,
   transformL2TelemetryRenderer,
 } from './patches/l2-model-tooltip.mjs';
+import {
+  L3_AGY_243_COMPAT_SENTINEL,
+  L3_IPC_AGY_243_COMPAT_SENTINEL,
+  transformL3Antigravity243Compat,
+  transformL3IpcAntigravity243Compat,
+} from './patches/l3-antigravity-243-compat.mjs';
 import { L3_GLOW_OVERLAY_SENTINEL, transformL3SidebarSource } from './patches/l3-glow-shared.mjs';
 import {
   L3_PROJECT_CONVO_PAGINATION_SENTINEL,
@@ -47,7 +53,7 @@ import {
   transformL3VirtualizerExpandFix,
 } from './patches/l3-virtualizer-expand-fix.mjs';
 
-export const OVERLAY_ENGINE_VERSION = '1.5.0';
+export const OVERLAY_ENGINE_VERSION = '1.6.0';
 const BACKUP_DIR_NAME = '.local-overlay-backup';
 const STATE_FILE_NAME = '.local-overlay-state.json';
 
@@ -73,6 +79,21 @@ function resolveL3SidebarMainScript(releaseDir) {
   const candidates = fs
     .readdirSync(l3Dir)
     .filter((n) => /^sidebar-sections.*\.js$/i.test(n))
+    .sort()
+    .reverse();
+  return candidates.length ? `packages/patch-layers/l3-sidebar/${candidates[0]}` : null;
+}
+
+function resolveL3SidebarIpcScript(releaseDir) {
+  const l3Dir = path.join(releaseDir, 'packages', 'patch-layers', 'l3-sidebar');
+  if (!fs.existsSync(l3Dir)) return null;
+  const preferred = path.join(l3Dir, 'ipc-sidebar-v220.js');
+  if (fs.existsSync(preferred)) {
+    return 'packages/patch-layers/l3-sidebar/ipc-sidebar-v220.js';
+  }
+  const candidates = fs
+    .readdirSync(l3Dir)
+    .filter((n) => /^ipc-sidebar.*\.js$/i.test(n))
     .sort()
     .reverse();
   return candidates.length ? `packages/patch-layers/l3-sidebar/${candidates[0]}` : null;
@@ -147,6 +168,16 @@ export function inspectReleaseOverlayStatus(releaseDir) {
   const l3Present = Boolean(l3Raw) && l3Raw.includes(L3_GLOW_OVERLAY_SENTINEL);
   const l3VirtualizerFixPresent = Boolean(l3Raw) && l3Raw.includes(L3_VIRTUALIZER_FIX_SENTINEL);
   const l3ProjectConvoPaginationPresent = Boolean(l3Raw) && l3Raw.includes(L3_PROJECT_CONVO_PAGINATION_SENTINEL);
+  const l3Antigravity243CompatPresent =
+    Boolean(l3Raw) &&
+    (l3Raw.includes(L3_AGY_243_COMPAT_SENTINEL) || !transformL3Antigravity243Compat(l3Raw).changed);
+
+  const l3IpcRel = resolveL3SidebarIpcScript(absRel);
+  const hasL3Ipc = Boolean(l3IpcRel) && fs.existsSync(path.join(absRel, l3IpcRel));
+  const l3IpcRaw = hasL3Ipc ? fs.readFileSync(path.join(absRel, l3IpcRel), 'utf8') : '';
+  const l3IpcAntigravity243CompatPresent =
+    hasL3Ipc &&
+    (l3IpcRaw.includes(L3_IPC_AGY_243_COMPAT_SENTINEL) || !transformL3IpcAntigravity243Compat(l3IpcRaw).changed);
 
   const loaderPath = path.join(absRel, 'packages/core-engine/src/unified-patch-loader.mjs');
   const loaderPresent = fs.existsSync(loaderPath) && fs.readFileSync(loaderPath, 'utf8').includes('sessionStatusGlow');
@@ -175,6 +206,8 @@ export function inspectReleaseOverlayStatus(releaseDir) {
     l3GlowReady: l3Present,
     l3VirtualizerFixReady: l3VirtualizerFixPresent,
     l3ProjectConvoPaginationReady: l3ProjectConvoPaginationPresent,
+    l3Antigravity243CompatReady: l3Antigravity243CompatPresent,
+    l3IpcAntigravity243CompatReady: !hasL3Ipc || l3IpcAntigravity243CompatPresent,
     l3PrefsPassthroughReady: loaderPresent,
     macCodesignGuardReady: macSignGuardPresent,
     externalSidecarGuardReady: externalSidecarGuardPresent,
@@ -183,6 +216,8 @@ export function inspectReleaseOverlayStatus(releaseDir) {
         l3Present &&
         l3VirtualizerFixPresent &&
         l3ProjectConvoPaginationPresent &&
+        l3Antigravity243CompatPresent &&
+        (!hasL3Ipc || l3IpcAntigravity243CompatPresent) &&
         loaderPresent &&
         externalSidecarGuardPresent
     ),
@@ -220,17 +255,31 @@ export function runOverlayOnRelease(releaseDir, options = {}) {
         const glowRes = transformL3SidebarSource(raw, { forceTier2: options.forceTier2 === true });
         const virtRes = transformL3VirtualizerExpandFix(glowRes.code);
         const pageRes = transformL3ProjectConvoPagination(virtRes.code);
+        const compat243Res = transformL3Antigravity243Compat(pageRes.code);
         const tags = [];
         if (glowRes.changed) tags.push(`glow:${glowRes.mode}`);
         if (virtRes.changed) tags.push(...virtRes.tags);
         if (pageRes.changed) tags.push(...pageRes.tags);
+        if (compat243Res.changed) tags.push(...compat243Res.tags);
         if (!tags.length) tags.push('already-present');
         return {
-          changed: Boolean(glowRes.changed || virtRes.changed || pageRes.changed),
+          changed: Boolean(glowRes.changed || virtRes.changed || pageRes.changed || compat243Res.changed),
           tags,
           note: glowRes.fallbackReason || '',
-          code: pageRes.code,
+          code: compat243Res.code,
         };
+      },
+    });
+  }
+
+  const l3IpcRel = resolveL3SidebarIpcScript(absRel);
+  if (l3IpcRel) {
+    plan.push({
+      id: 'l3-sidebar-ipc-overlay',
+      relPath: l3IpcRel,
+      transform: (raw) => {
+        const res = transformL3IpcAntigravity243Compat(raw);
+        return { changed: res.changed, tags: res.tags || [], code: res.code };
       },
     });
   }
@@ -481,6 +530,7 @@ if (isMainModule) {
         console.log(`  • 左栏四色光条 : ${st.l3GlowReady ? '✅ 已就绪' : '未叠加'}`);
         console.log(`  • 超大列表展开 : ${st.l3VirtualizerFixReady ? '✅ 已就绪' : '未叠加'}`);
         console.log(`  • 默认20条分页 : ${st.l3ProjectConvoPaginationReady ? '✅ 已就绪' : '未叠加'}`);
+        console.log(`  • 2.43+ 侧栏兼容: ${st.l3Antigravity243CompatReady && st.l3IpcAntigravity243CompatReady ? '✅ 已就绪' : '未叠加'}`);
         console.log(`  • 配置防洗透传 : ${st.l3PrefsPassthroughReady ? '✅ 已就绪' : '未叠加'}`);
         console.log(`  • 外置进程守卫 : ${st.externalSidecarGuardReady ? '✅ 已就绪' : '未叠加'}`);
         console.log(`  • macOS验签保护: ${st.macCodesignGuardReady ? '✅ 已就绪' : '未叠加'}`);

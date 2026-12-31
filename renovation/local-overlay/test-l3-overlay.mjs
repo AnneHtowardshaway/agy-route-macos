@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { inspectReleaseOverlayStatus, runOverlayOnRelease } from './apply-overlay.mjs';
+import {
+  L3_AGY_243_COMPAT_SENTINEL,
+  L3_IPC_AGY_243_COMPAT_SENTINEL,
+  transformL3Antigravity243Compat,
+  transformL3IpcAntigravity243Compat,
+} from './patches/l3-antigravity-243-compat.mjs';
 import { transformL3SidebarSource } from './patches/l3-glow-shared.mjs';
 import {
   L3_PROJECT_CONVO_PAGINATION_SENTINEL,
@@ -22,6 +28,14 @@ const L3_TARGET_PATH = path.join(
   'patch-layers',
   'l3-sidebar',
   'sidebar-sections-v220.js'
+);
+const L3_IPC_TARGET_PATH = path.join(
+  REPO_ROOT,
+  'current',
+  'packages',
+  'patch-layers',
+  'l3-sidebar',
+  'ipc-sidebar-v220.js'
 );
 
 function extractFunction(code, signature) {
@@ -308,6 +322,8 @@ test('场景 C：活跃发行版 current 全模块 Overlay 就绪态与二次重
   assert.equal(st.l3GlowReady, true, '左栏四色渐变光条必须就绪');
   assert.equal(st.l3VirtualizerFixReady, true, 'L3 折叠死锁与虚拟器扩容修复必须就绪');
   assert.equal(st.l3ProjectConvoPaginationReady, true, 'L3 项目对话默认 20 条 + 展示更多分页必须就绪');
+  assert.equal(st.l3Antigravity243CompatReady, true, 'L3 2.43+ 侧栏兼容补丁必须就绪');
+  assert.equal(st.l3IpcAntigravity243CompatReady, true, 'L3 IPC 2.43+ 复合 ID 兼容补丁必须就绪');
   assert.equal(st.l3PrefsPassthroughReady, true, 'L3 配置防洗透传必须就绪');
   assert.equal(st.macCodesignGuardReady, true, 'macOS 严格重签名交换目录保护必须就绪');
   assert.equal(st.externalSidecarGuardReady, true, '外置插件 Sidecar 进程守卫必须就绪');
@@ -333,16 +349,19 @@ test('场景 D：从纯净母本完整重放（glow + virtualizer + 20条分页�
   const glowRes = transformL3SidebarSource(rawBackup);
   const virtRes = transformL3VirtualizerExpandFix(glowRes.code);
   const pageRes = transformL3ProjectConvoPagination(virtRes.code);
+  const compat243Res = transformL3Antigravity243Compat(pageRes.code);
 
   assert.equal(pageRes.changed, true);
-  assert.ok(pageRes.code.includes(L3_PROJECT_CONVO_PAGINATION_SENTINEL));
-  assert.ok(pageRes.code.includes('const DEFAULT_PROJECT_CONVOS_LIMIT = 20;'));
-  assert.ok(pageRes.code.includes('const PROJECT_CONVOS_PAGE_STEP = 20;'));
-  assert.ok(!pageRes.code.includes('const DEFAULT_PROJECT_CONVOS_LIMIT = 40;'));
-  new vm.Script(pageRes.code, { filename: 'sidebar-sections-v220.replayed.js' });
+  assert.equal(compat243Res.changed, true);
+  assert.ok(compat243Res.code.includes(L3_PROJECT_CONVO_PAGINATION_SENTINEL));
+  assert.ok(compat243Res.code.includes(L3_AGY_243_COMPAT_SENTINEL));
+  assert.ok(compat243Res.code.includes('const DEFAULT_PROJECT_CONVOS_LIMIT = 20;'));
+  assert.ok(compat243Res.code.includes('const PROJECT_CONVOS_PAGE_STEP = 20;'));
+  assert.ok(!compat243Res.code.includes('const DEFAULT_PROJECT_CONVOS_LIMIT = 40;'));
+  new vm.Script(compat243Res.code, { filename: 'sidebar-sections-v220.replayed.js' });
 
   const currentSrc = fs.readFileSync(L3_TARGET_PATH, 'utf8');
-  assert.equal(pageRes.code, currentSrc, '纯净母本重放产物必须与当前发行版源码完全一致');
+  assert.equal(compat243Res.code, currentSrc, '纯净母本重放产物必须与当前发行版源码完全一致');
   assert.ok(currentSrc.includes('const DEFAULT_PROJECT_CONVOS_LIMIT = 20;'));
   assert.ok(currentSrc.includes('const PROJECT_CONVOS_PAGE_STEP = 20;'));
   assert.ok(!currentSrc.includes('const DEFAULT_PROJECT_CONVOS_LIMIT = 40;'));
@@ -377,4 +396,91 @@ test('场景 D：从纯净母本完整重放（glow + virtualizer + 20条分页�
   const second = transformL3ProjectConvoPagination(pageRes.code);
   assert.equal(second.changed, false);
   assert.deepEqual(second.tags, ['already-present']);
+
+  const second243 = transformL3Antigravity243Compat(compat243Res.code);
+  assert.equal(second243.changed, false);
+  assert.deepEqual(second243.tags, ['already-present']);
+});
+
+test('场景 E：Antigravity 2.43.1+ rc~ 远程项目/对话识别、中文「再显示 N 项」正则与非吸顶主标题校验', () => {
+  const src = fs.readFileSync(L3_TARGET_PATH, 'utf8');
+  assert.ok(src.includes(L3_AGY_243_COMPAT_SENTINEL), 'sidebar-sections-v220.js 必须包含 2.43+ 兼容哨兵');
+  assert.ok(!src.includes('position: sticky !important;\n  top: 0px !important;\n  z-index: 12 !important;'), 'main-section-header 不得强行 sticky 遮挡下方分区');
+
+  const rcPid = 'rc~00000000-0000-4000-8000-000000000001-v2~00000000-0000-4000-8000-000000000002';
+  const rcCid = 'rc~00000000-0000-4000-8000-000000000001-v2~00000000-0000-4000-8000-000000000003';
+  const localUuid = '00000000-0000-4000-8000-000000000004';
+
+  const uuidLine = src.match(/const UUID_RE = .*?;/)?.[0];
+  const pathLine = src.match(/const PATH_CASCADE_UUID_RE = .*?;/)?.[0];
+  const expandReMatch = src.match(/const EXPAND_ALL_CONVO_TEXT_RE =\s*\/[\s\S]*?\/i;/)?.[0];
+  const nativePagingReMatch = src.match(/const NATIVE_CONVO_PAGING_BTN_RE =\s*\/[\s\S]*?\/i;/)?.[0];
+  assert.ok(uuidLine && pathLine && expandReMatch && nativePagingReMatch, '必须提取到关键正则定义');
+
+  const normUuidFn = extractFunction(src, 'function normalizeUuid(raw)');
+  const sandbox = {};
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${uuidLine}\n${pathLine}\n${expandReMatch}\n${nativePagingReMatch}\n${normUuidFn}\n` +
+      `globalThis.res = { UUID_RE, PATH_CASCADE_UUID_RE, EXPAND_ALL_CONVO_TEXT_RE, NATIVE_CONVO_PAGING_BTN_RE, normalizeUuid };`,
+    sandbox
+  );
+
+  // E1: 复合 rc~ ID 与标准 UUID 均合法，standalone/非 UUID/不安全字符均拒绝
+  assert.equal(sandbox.res.normalizeUuid(rcPid), rcPid);
+  assert.equal(sandbox.res.normalizeUuid(rcPid.replaceAll('~', '%7E')), rcPid);
+  assert.equal(sandbox.res.normalizeUuid(localUuid), localUuid);
+  assert.equal(sandbox.res.normalizeUuid('standalone'), '');
+  assert.equal(sandbox.res.normalizeUuid('main-section-header'), '');
+  assert.equal(sandbox.res.normalizeUuid('rc~bad"quote~00000000-0000-4000-8000-000000000002'), '');
+
+  // E2: 路由 URL 提取兼容原始 ~ 与 %7E
+  const mRaw = sandbox.res.PATH_CASCADE_UUID_RE.exec(`/c/${rcCid}?project=${rcPid}`);
+  assert.equal(sandbox.res.normalizeUuid(mRaw?.[1]), rcCid);
+  const mEnc = sandbox.res.PATH_CASCADE_UUID_RE.exec(`/c/${rcCid.replaceAll('~', '%7E')}`);
+  assert.equal(sandbox.res.normalizeUuid(mEnc?.[1]), rcCid);
+
+  // E3: 2.43+ 中文与英文分页按钮正则全覆盖
+  for (const label of ['再显示 217 项', '再显示 10 条', '再顯示 5 項', 'See 12 more', 'Show 8 more', 'See all (22)']) {
+    assert.equal(sandbox.res.EXPAND_ALL_CONVO_TEXT_RE.test(label), true, `EXPAND_ALL 应匹配 ${label}`);
+    assert.equal(sandbox.res.NATIVE_CONVO_PAGING_BTN_RE.test(label), true, `NATIVE_PAGING 应匹配 ${label}`);
+  }
+  assert.equal(sandbox.res.NATIVE_CONVO_PAGING_BTN_RE.test('收起'), true);
+  assert.equal(sandbox.res.EXPAND_ALL_CONVO_TEXT_RE.test('收起'), false);
+
+  // E4: IPC 持久层同样接受 rc~ 复合 ID 且语法编译通过 + 幂等
+  if (fs.existsSync(L3_IPC_TARGET_PATH)) {
+    const ipcSrc = fs.readFileSync(L3_IPC_TARGET_PATH, 'utf8');
+    assert.ok(ipcSrc.includes(L3_IPC_AGY_243_COMPAT_SENTINEL), 'ipc-sidebar-v220.js 必须包含 2.43+ 兼容哨兵');
+    new vm.Script(ipcSrc, { filename: 'ipc-sidebar-v220.js' });
+    const ipcUuidLine = ipcSrc.match(/const UUID_RE = .*?;/)?.[0];
+    assert.ok(ipcUuidLine, 'IPC 脚本必须存在 UUID_RE');
+    const ipcSandbox = {};
+    vm.createContext(ipcSandbox);
+    vm.runInContext(`${ipcUuidLine}\nglobalThis.IPC_UUID_RE = UUID_RE;`, ipcSandbox);
+    assert.equal(ipcSandbox.IPC_UUID_RE.test(rcPid), true);
+    assert.equal(ipcSandbox.IPC_UUID_RE.test(localUuid), true);
+    assert.equal(ipcSandbox.IPC_UUID_RE.test('standalone'), false);
+
+    const ipcSecond = transformL3IpcAntigravity243Compat(ipcSrc);
+    assert.equal(ipcSecond.changed, false);
+    assert.deepEqual(ipcSecond.tags, ['already-present']);
+  }
+});
+
+test('场景 F：上游未来新版已原生修复 2.43 项时，Overlay 自动无感跳过绝不抛锚点异常', () => {
+  const futureSidebarSrc = `
+  const UUID_RE = /^(?:rc~[^~]+~)?[0-9a-f-]{36}$/i;
+  const EXPAND_ALL_CONVO_TEXT_RE = /^再显示\\s*\\d+\\s*项$/i;
+  `;
+  const rSidebar = transformL3Antigravity243Compat(futureSidebarSrc);
+  assert.equal(rSidebar.changed, false);
+  assert.deepEqual(rSidebar.tags, ['upstream-native-skip']);
+  assert.equal(rSidebar.code, futureSidebarSrc);
+
+  const futureIpcSrc = `const UUID_RE = /^(?:rc~[^~]+~)?[0-9a-f-]{36}$/i;`;
+  const rIpc = transformL3IpcAntigravity243Compat(futureIpcSrc);
+  assert.equal(rIpc.changed, false);
+  assert.deepEqual(rIpc.tags, ['upstream-native-skip']);
+  assert.equal(rIpc.code, futureIpcSrc);
 });
