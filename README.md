@@ -10,10 +10,10 @@
 
 **简体中文** · [English](./README_EN.md)
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%20%26%20x64-0078D4?style=flat-square)](https://github.com/weidu12123/agy-route/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%20%26%20x64-0078D4?style=flat-square)](https://github.com/AnneHtowardshaway/agy-route-macos/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](./LICENSE)
-[![Release](https://img.shields.io/github/v/release/weidu12123/agy-route?style=flat-square&label=Release&color=6366F1)](https://github.com/weidu12123/agy-route/releases)
+[![Release](https://img.shields.io/github/v/release/AnneHtowardshaway/agy-route-macos?style=flat-square&label=Release&color=6366F1)](https://github.com/AnneHtowardshaway/agy-route-macos/releases)
 
 [为什么需要它](#-为什么需要-agy-route) · [功能一览](#-功能一览) · [3 分钟快速上手](#-3-分钟快速上手windows--macos) · [进阶玩法](#-进阶玩法) · [安全与架构](#-安全隐私与本地化设计) · [FAQ](#-常见问题-faq) · [Roadmap](#-roadmap)
 
@@ -117,7 +117,7 @@
 
 ### 第 1 步：下载并安装
 
-前往 [**Releases**](https://github.com/weidu12123/agy-route/releases) 下载对应平台版本（均由 GitHub Actions 自动构建并附带 SHA256 校验）：
+前往 [**Releases**](https://github.com/AnneHtowardshaway/agy-route-macos/releases) 下载对应平台版本（均由 GitHub Actions 自动构建并附带 SHA256 校验）：
 
 - **macOS 原生版（Apple Silicon / Intel）**：
   - `agy-route-vX.Y.Z-macos-arm64.dmg`（M1 / M2 / M3 / M4 系列芯片）或 `macos-x86_64.dmg`：双击打开并将 `agy-route.app` 拖入 `Applications` 即可；首次打开若遇未公证提示，可在访达右键点击“打开”或执行 `xattr -cr /Applications/agy-route.app`。
@@ -238,6 +238,10 @@ agy-route-cli autostart on            # 开启开机静默自启
 > 编译环境：macOS 12+ (`arm64` / `x86_64`) 或 Windows 10 / 11 (`x64`) + Rust ≥ 1.85（`edition = "2024"`）。
 
 ```bash
+# 0. 克隆独立仓库
+git clone https://github.com/AnneHtowardshaway/agy-route-macos.git
+cd agy-route-macos
+
 # 1. 运行全量测试（单元测试 + 真实 TCP 代理桥 E2E + Headless GPUI 测试）
 cargo test
 
@@ -252,6 +256,32 @@ cargo build --release
 ```
 
 </details>
+
+---
+
+## 🧩 macOS 定制模块与外置插件源码（`renovation/`）
+
+本仓库在 [`renovation/`](./renovation/README.md) 目录中收录了经脱敏与零隐私门禁校验的 macOS 公共定制源码，并配套提供可重复、幂等的本地增量同步脚本 [`scripts/sync-agy-renovation.sh`](./scripts/sync-agy-renovation.sh)：
+
+- **`renovation/local-overlay/`**：macOS 跨版本 Local Overlay 自动重放补丁层（`apply-overlay.mjs`、`patches/` 与单元测试）。
+- **`renovation/agy-mac-inherit-kit/`**：macOS 跨版本 TCC 权限与配置继承套件（`bootstrap-install.sh`、`agy-studio-manager.sh`、`agy-studio.command`、`agy-heal.command` 与零隐私预设 `presets/recommended.agypack.json`），详见 [`renovation/AGY-Studio-Mac一键继承使用说明.md`](./renovation/AGY-Studio-Mac一键继承使用说明.md)。
+- **`renovation/external-plugins/`**：独立外置插件源码，包括 `workspace-explorer/`（右侧文件工作台）与 `agy-floating-hud/`（桌面悬浮窗，完整保留上游 MIT `LICENSE` 与 `UPSTREAM_BASE.md`；不收录预编译 `.app`，按需通过各目录 `scripts/safe-deploy.sh` 或 `install.sh` 本地构建）。
+
+> 个人运行态目录（`shared-user-data/`）、官方独立发行包（`AGY-Studio-v*-发行版-Mac*`、`*.zip`）与编译产物（`*.app/`、Mach-O/ELF 二进制等）均被硬排除，绝不纳入仓库。
+
+从本地 `agy_Renovation` 工作区摄取后续更新或执行只读门禁审计：
+
+```bash
+# 1. 只读干跑预览差异与脱敏结果（不写入 renovation/）
+./scripts/sync-agy-renovation.sh --dry-run
+
+# 2. 幂等同步并自动运行零隐私门禁（默认源：$AGY_RENOVATION_DIR 或 ../agy_Renovation）
+./scripts/sync-agy-renovation.sh
+./scripts/sync-agy-renovation.sh --source /path/to/agy_Renovation
+
+# 3. 独立只读零隐私与卫生审计（不依赖源目录，适用于 CI 与提交前校验）
+./scripts/sync-agy-renovation.sh --check
+```
 
 ---
 
@@ -298,7 +328,8 @@ A：直接移动便携版程序目录后双击运行 `agy-route.exe`，启动自
 
 ## 🙏 致谢与许可
 
-- 特别感谢社区贡献者 [@AnneHtowardshaway](https://github.com/AnneHtowardshaway) 贡献 macOS 原生双架构适配（PR #1）、全仓防关联安全审计建议（Issue #2）、以及 Google TLS 预检 / 一键隐私脱敏 / Gemini Web Bridge / Cockpit Tools 导入（PR #3）。
+- 本独立仓库（[AnneHtowardshaway/agy-route-macos](https://github.com/AnneHtowardshaway/agy-route-macos)）基于原作者 [weidu12123/agy-route](https://github.com/weidu12123/agy-route)（MIT License）演进维护，完整保留原项目 MIT 版权与上游致谢声明。
+- 特别感谢原上游仓库与 [@AnneHtowardshaway](https://github.com/AnneHtowardshaway) 在 macOS 原生双架构适配（PR #1）、全仓防关联安全审计（Issue #2）、以及 Google TLS 预检 / 一键隐私脱敏 / Gemini Web Bridge / Cockpit Tools 导入（PR #3）上的持续共建。
 - 内置纯浏览器前端增强模块（`assets/native_ui/`）基于 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT License）裁剪适配，完整第三方版权声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与 [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)。
 - 隔离指纹浏览器基于开源项目 [Camoufox](https://github.com/daijro/camoufox)；桌面端界面基于 [GPUI](https://www.gpui.rs/) 生态构建。
 - 社区交流与支持：[LINUX DO](https://linux.do) — 感谢社区佬友的真实反馈与建议。

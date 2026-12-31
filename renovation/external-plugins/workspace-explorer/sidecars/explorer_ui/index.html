@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="follow-host" data-host-tone="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>文件工作台 · Workspace Explorer</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell" data-density="comfortable" data-view="workspace">
+    <!-- ==================== 顶部控制栏 ==================== -->
+    <header class="sc-topbar" role="banner">
+      <div class="topbar-left">
+        <div class="workspace-pill-wrap">
+          <button
+            id="workspace-pill"
+            type="button"
+            class="workspace-pill"
+            title="点击查看与管理多工作区列表"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+          >
+            <span class="sc-brand-icon" id="brand-icon-slot" aria-hidden="true"></span>
+            <span id="workspace-name" class="workspace-name">加载中…</span>
+            <span id="workspace-count-pill" class="mini-pill hidden" title="当前已挂载工作区总数">1</span>
+            <span id="git-changed-pill" class="mini-pill amber hidden" title="所有工作区未提交变更文件总数">0</span>
+          </button>
+
+          <button
+            id="btn-add-workspace"
+            type="button"
+            class="icon-btn xs workspace-add-btn"
+            title="添加常驻工作区目录（无需切换 Antigravity 项目）"
+            aria-label="添加常驻工作区目录"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+          >+</button>
+
+          <div id="workspace-manager-popover" class="glass-popover workspace-manager-popover hidden" role="dialog" aria-label="多工作区管理">
+            <div class="popover-head">
+              <span>多工作区列表</span>
+              <span id="ws-mgr-summary" class="popover-sub">0 个工作区</span>
+            </div>
+            <div id="workspace-manager-list" class="ws-mgr-list"></div>
+            <div class="ctx-sep"></div>
+            <div class="ws-mgr-add-section">
+              <div class="ws-mgr-add-head">
+                <span>添加常驻目录</span>
+                <button id="btn-pick-workspace-folder" type="button" class="chip-btn xxs primary" title="打开 macOS 访达目录选择框">从访达选择…</button>
+              </div>
+              <div class="ws-mgr-input-row">
+                <input
+                  id="pin-workspace-input"
+                  type="text"
+                  class="ws-mgr-input mono"
+                  placeholder="粘贴绝对路径或 ~/目录…"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="常驻工作区目录路径"
+                />
+                <button id="btn-pin-workspace-submit" type="button" class="chip-btn xs primary">添加</button>
+              </div>
+              <div class="ws-mgr-hint">常驻目录与当前会话工作区并列展示；系统根目录、主目录与 ~/.gemini 已受安全保护拦截。</div>
+            </div>
+          </div>
+        </div>
+
+        <nav class="seg-control view-switcher" role="tablist" aria-label="主视图切换">
+          <button
+            id="tab-view-workspace"
+            type="button"
+            class="seg-tab active-blue"
+            role="tab"
+            aria-selected="true"
+            data-view="workspace"
+          >工作区</button>
+          <button
+            id="tab-view-changes"
+            type="button"
+            class="seg-tab"
+            role="tab"
+            aria-selected="false"
+            data-view="changes"
+          >
+            <span>本轮产出</span>
+            <span id="changes-tab-count" class="mini-count green hidden">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          id="btn-quick-search"
+          type="button"
+          class="chip-btn compact-hide-label"
+          title="模糊搜索工作区文件 (⌘P)"
+          aria-label="模糊搜索文件"
+        >
+          <span class="btn-ico" data-ico="search"></span>
+          <span class="btn-label">搜索</span>
+          <span class="kbd">⌘P</span>
+        </button>
+
+        <button
+          id="btn-command-palette"
+          type="button"
+          class="chip-btn compact-hide-label"
+          title="打开全局命令面板 (⌘K)"
+          aria-label="打开全局命令面板"
+        >
+          <span class="btn-label">命令</span>
+          <span class="kbd">⌘K</span>
+        </button>
+
+        <button
+          id="btn-annotations-toggle"
+          type="button"
+          class="chip-btn amber"
+          title="跨文件待发批注篮"
+          aria-label="跨文件待发批注篮"
+          aria-expanded="false"
+        >
+          <span class="btn-ico" data-ico="spark"></span>
+          <span class="btn-label">批注篮</span>
+          <span id="annotations-count" class="mini-count amber">0</span>
+        </button>
+
+        <div class="theme-switcher-wrap">
+          <button
+            id="btn-theme-menu"
+            type="button"
+            class="icon-btn"
+            title="主题模式（默认跟随 Antigravity 全局主题）"
+            aria-label="切换主题模式"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          ></button>
+          <div id="theme-popover" class="glass-popover theme-popover hidden" role="menu" aria-label="选择主题模式">
+            <div class="popover-head">
+              <span>主题模式</span>
+              <span class="popover-sub">全局跟随</span>
+            </div>
+            <button type="button" class="theme-option" role="menuitemradio" data-theme-choice="follow-host">
+              <span class="theme-swatch swatch-host"></span>
+              <span class="theme-option-text">
+                <strong>跟随 Antigravity 全局主题</strong>
+                <small>推荐 · 自动同步宿主明暗色板</small>
+              </span>
+              <span class="theme-check" aria-hidden="true">✓</span>
+            </button>
+            <div class="ctx-sep"></div>
+            <div class="popover-subhead">面板独立覆盖皮肤（可选）</div>
+            <button type="button" class="theme-option" role="menuitemradio" data-theme-choice="onyx-dark">
+              <span class="theme-swatch swatch-onyx"></span>
+              <span class="theme-option-text">
+                <strong>Onyx Dark</strong>
+                <small>原厂深色 · 冷静精密</small>
+              </span>
+              <span class="theme-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" data-theme-choice="smoked-glass">
+              <span class="theme-swatch swatch-smoked"></span>
+              <span class="theme-option-text">
+                <strong>液态烟晶 Smoked</strong>
+                <small>HUD 3D 半透高光</small>
+              </span>
+              <span class="theme-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" data-theme-choice="midnight-sapphire">
+              <span class="theme-swatch swatch-sapphire"></span>
+              <span class="theme-option-text">
+                <strong>午夜蓝宝石</strong>
+                <small>HUD T2 海洋靛蓝冷光</small>
+              </span>
+              <span class="theme-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" data-theme-choice="clean-light">
+              <span class="theme-swatch swatch-light"></span>
+              <span class="theme-option-text">
+                <strong>Clean Light 雾银</strong>
+                <small>浅色纸感 · 高对比低眩光</small>
+              </span>
+              <span class="theme-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
+        </div>
+
+        <button
+          id="btn-host-tab-mode"
+          type="button"
+          class="chip-btn primary compact-hide-label hidden"
+          title="开启时点击文件直接打开到 Antigravity 顶部原生标签栏（可随时切换为留在面板内预览）"
+          aria-pressed="true"
+        >
+          <span class="btn-ico" data-ico="external"></span>
+          <span class="btn-label" id="host-tab-mode-label">原生 Tab</span>
+        </button>
+
+        <button
+          id="btn-refresh-all"
+          type="button"
+          class="icon-btn"
+          title="刷新目录树与变更状态"
+          aria-label="刷新工作区"
+        ></button>
+
+        <button
+          id="btn-toggle-sidebar"
+          type="button"
+          class="icon-btn active"
+          title="展开/收起右侧目录树（窄屏从右侧滑出抽屉）"
+          aria-label="展开或收起右侧目录树"
+          aria-expanded="true"
+        ></button>
+      </div>
+    </header>
+
+    <!-- ==================== 主内容工作区视角（面板内预览与文件 Tab + 右侧目录树） ==================== -->
+    <main id="workspace-view" class="workspace-main">
+      <!-- 窄屏抽屉遮罩 -->
+      <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+
+      <!-- 左侧预览主工作区（顶部嵌入已打开文件标签条，对齐 Antigravity Aux Pane Tab 栏位置） -->
+      <section id="preview-pane" class="preview-pane" aria-label="文件预览与已打开标签区">
+        <!-- 多标签栏（位于面板内预览区正顶部，不再覆盖右侧目录树） -->
+        <div id="open-tabs-bar" class="open-tabs-strip hidden" role="tablist" aria-label="已打开的文件标签">
+          <div id="open-tabs-list" class="open-tabs-list"></div>
+          <div class="open-tabs-meta">
+            <span id="open-tabs-count" class="mini-pill">0</span>
+          </div>
+        </div>
+
+        <!-- 欢迎/空态 -->
+        <div id="preview-empty" class="preview-empty">
+          <div class="empty-card glass-popover">
+            <div class="empty-hero-icon" id="empty-hero-icon" aria-hidden="true"></div>
+            <h2>Workspace Explorer 文件工作台</h2>
+            <p>单击右侧目录树任意文件即刻在顶部打开文件标签（Antigravity 宿主内自动直达原生右侧 Tab 栏）；双击文件唤醒 Finder 定位高亮。</p>
+            <div class="empty-shortcuts">
+              <div class="shortcut-chip"><span class="kbd">⌘P</span><span>模糊搜索文件</span></div>
+              <div class="shortcut-chip"><span class="kbd">⌘K</span><span>全局命令面板</span></div>
+              <div class="shortcut-chip"><span class="kbd">⌘F</span><span>代码页内查找</span></div>
+              <div class="shortcut-chip"><span class="kbd">⌘⇧A</span><span>复制 AI @引用</span></div>
+            </div>
+            <div class="empty-actions">
+              <button id="btn-empty-open-search" type="button" class="chip-btn primary">快速检索文件</button>
+              <button id="btn-empty-open-changes" type="button" class="chip-btn green">查看本轮产出与 Diff</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 已打开文件的完整预览容器 -->
+        <div id="preview-active" class="preview-active hidden">
+          <!-- 文件头工具栏 -->
+          <div class="preview-header">
+            <div class="preview-breadcrumb-wrap">
+              <span id="preview-file-badge" class="file-ico ico-sys">TX</span>
+              <div id="preview-breadcrumb" class="preview-breadcrumb mono" title=""></div>
+              <span id="preview-hot-badge" class="mini-pill green hot-badge hidden">已热更新</span>
+              <span id="preview-truncated-badge" class="mini-pill amber hidden" title="文件大于 512KB，仅展示前段内容">已截断预览</span>
+            </div>
+
+            <div class="preview-actions">
+              <!-- Markdown 专属控制 -->
+              <div id="md-controls" class="md-controls hidden">
+                <div class="seg-control compact-seg" role="group" aria-label="Markdown 视图模式">
+                  <button type="button" class="seg-tab xs active-blue" data-md-mode="render">渲染</button>
+                  <button type="button" class="seg-tab xs" data-md-mode="split">分栏</button>
+                  <button type="button" class="seg-tab xs" data-md-mode="source">源码</button>
+                </div>
+                <div class="seg-control compact-seg" role="group" aria-label="Markdown 字号">
+                  <button id="btn-md-font-dec" type="button" class="seg-tab xs" title="减小字号">A-</button>
+                  <span id="md-font-label" class="font-size-label mono">14px</span>
+                  <button id="btn-md-font-inc" type="button" class="seg-tab xs" title="增大字号">A+</button>
+                </div>
+                <button id="btn-md-toc" type="button" class="chip-btn xs active-soft" title="显示或隐藏悬浮目录大纲">大纲</button>
+              </div>
+
+              <!-- 代码专属控制 -->
+              <div id="code-controls" class="code-controls hidden">
+                <button id="btn-code-find" type="button" class="chip-btn xs" title="页内查找 (⌘F)">
+                  <span class="btn-ico" data-ico="search"></span>
+                  <span>查找</span>
+                </button>
+                <button id="btn-code-wrap" type="button" class="chip-btn xs" title="切换自动换行" aria-pressed="false">换行</button>
+              </div>
+
+              <!-- 通用文件操作：原生 Tab、Finder、4种路径复制下拉、发AI -->
+              <button id="btn-preview-open-host-tab" type="button" class="chip-btn xs hidden" title="在 Antigravity 顶部原生辅助标签栏打开此文件">
+                <span class="btn-ico" data-ico="external"></span>
+                <span>原生 Tab</span>
+              </button>
+
+              <button id="btn-preview-finder" type="button" class="chip-btn xs green" title="在 Finder 中定位此文件 (⌘↩)">
+                <span class="btn-ico" data-ico="finder"></span>
+                <span>Finder</span>
+              </button>
+
+              <div class="copy-split-wrap">
+                <button id="btn-copy-default" type="button" class="chip-btn xs copy-main-btn" title="按默认格式一键复制路径">
+                  <span class="btn-ico" data-ico="copy"></span>
+                  <span>复制路径</span>
+                </button>
+                <button id="btn-copy-dropdown" type="button" class="chip-btn xs copy-caret-btn" title="选择 4 种路径复制格式" aria-haspopup="menu" aria-expanded="false">▾</button>
+
+                <div id="copy-path-menu" class="glass-popover ctx-menu copy-path-menu hidden" role="menu" aria-label="路径复制选项">
+                  <div class="popover-head">
+                    <span>选择复制或发送格式</span>
+                  </div>
+                  <button type="button" class="ctx-item" role="menuitem" data-copy-kind="relative">
+                    <span class="ctx-item-left"><span class="btn-ico" data-ico="copy"></span><span>复制相对项目路径</span></span>
+                    <span class="ctx-shortcut">⌘⇧C</span>
+                  </button>
+                  <button type="button" class="ctx-item" role="menuitem" data-copy-kind="absolute">
+                    <span class="ctx-item-left"><span class="btn-ico" data-ico="copy"></span><span>复制系统绝对路径</span></span>
+                    <span class="ctx-shortcut">⌥⌘C</span>
+                  </button>
+                  <div class="ctx-sep"></div>
+                  <button type="button" class="ctx-item accent-blue" role="menuitem" data-copy-kind="mention">
+                    <span class="ctx-item-left"><span class="btn-ico" data-ico="spark"></span><span>复制 AI @相对路径</span></span>
+                    <span class="ctx-shortcut">⌘⇧A</span>
+                  </button>
+                  <button type="button" class="ctx-item accent-green" role="menuitem" data-copy-kind="range">
+                    <span class="ctx-item-left"><span class="btn-ico" data-ico="spark"></span><span id="copy-range-label">复制带行号引用</span></span>
+                    <span class="ctx-shortcut" id="copy-range-hint">#L1</span>
+                  </button>
+                  <div class="ctx-sep"></div>
+                  <button type="button" class="ctx-item" role="menuitem" data-copy-kind="send-ai">
+                    <span class="ctx-item-left"><span class="btn-ico" data-ico="spark"></span><span>直接发送引用给 AI</span></span>
+                    <span class="ctx-shortcut">直达</span>
+                  </button>
+                </div>
+              </div>
+
+              <button id="btn-preview-send-ai" type="button" class="chip-btn xs primary" title="将当前文件或选中行发给 AI">
+                <span class="btn-ico" data-ico="spark"></span>
+                <span>发给 AI</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 预览体容器（含悬浮 ⌘F 查找条、代码区、Markdown 渲染/分栏+TOC、二进制提示卡） -->
+          <div id="preview-body" class="preview-body">
+            <!-- 悬浮 ⌘F 页内查找条 -->
+            <div id="code-find-bar" class="glass-popover code-find-bar hidden" role="search" aria-label="代码页内查找">
+              <span class="find-ico" data-ico="search" aria-hidden="true"></span>
+              <input
+                id="code-find-input"
+                type="text"
+                class="find-input mono"
+                placeholder="查找文本…"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="页内查找关键词"
+              />
+              <span id="code-find-counter" class="find-counter mono">0 / 0</span>
+              <button id="btn-find-case" type="button" class="kbd-btn" title="区分大小写" aria-pressed="false">Aa</button>
+              <button id="btn-find-prev" type="button" class="icon-btn xxs" title="上一处 (Shift+Enter)" aria-label="上一处">↑</button>
+              <button id="btn-find-next" type="button" class="icon-btn xxs" title="下一处 (Enter)" aria-label="下一处">↓</button>
+              <button id="btn-find-close" type="button" class="icon-btn xxs" title="关闭查找 (Esc)" aria-label="关闭查找">×</button>
+            </div>
+
+            <!-- 二进制文件视图 -->
+            <div id="binary-viewer" class="binary-viewer hidden"></div>
+
+            <!-- 代码阅读视图 -->
+            <div id="code-viewer" class="code-viewer hidden" tabindex="0" aria-label="代码内容预览"></div>
+
+            <!-- Markdown 视图（支持 render / split / source） -->
+            <div id="markdown-viewer-wrap" class="markdown-viewer-wrap hidden" data-mode="render">
+              <div id="md-source-pane" class="code-viewer md-source-pane hidden" tabindex="0" aria-label="Markdown 源码"></div>
+              <article id="md-render-pane" class="md-render-pane" aria-label="Markdown 渲染预览"></article>
+              <aside id="md-toc-pane" class="md-toc-pane hidden" aria-label="文档目录大纲">
+                <div class="toc-head">
+                  <span>文档大纲</span>
+                  <span id="md-toc-count" class="mono">0 节</span>
+                </div>
+                <nav id="md-toc-list" class="toc-list"></nav>
+                <div id="md-meta-card" class="glass-popover md-meta-card"></div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- 底部文件状态栏 -->
+          <footer class="preview-statusbar">
+            <div id="status-left" class="status-group mono"></div>
+            <div id="status-right" class="status-group"></div>
+          </footer>
+        </div>
+      </section>
+
+      <!-- 拖拽分栏线 -->
+      <div id="split-resizer" class="split-resizer" role="separator" aria-orientation="vertical" aria-label="调整右侧目录树宽度"></div>
+
+      <!-- 右侧目录树面板（窄屏自动变从右侧滑出的液态玻璃抽屉） -->
+      <aside id="tree-pane" class="tree-pane" aria-label="右侧项目文件树">
+        <!-- 紧凑单栏目录树模式下的双态衔接提示条 -->
+        <div id="sidebar-standalone-banner" class="sidebar-standalone-banner hidden" role="status">
+          <span class="ellipsis">单栏目录树模式 · 点击文件自动展开面板内预览</span>
+          <button id="btn-exit-sidebar-only" type="button" class="link-btn">展开双栏</button>
+        </div>
+
+        <div class="tree-toolbar">
+          <div id="tree-search-box" class="search-box">
+            <span class="search-ico" data-ico="search" aria-hidden="true"></span>
+            <input
+              id="tree-search-input"
+              type="text"
+              class="search-input"
+              placeholder="模糊搜索文件… (⌘P)"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="模糊搜索工作区文件"
+            />
+            <button id="btn-search-clear" type="button" class="search-clear hidden" title="清除搜索" aria-label="清除搜索">×</button>
+            <span id="search-kbd-hint" class="kbd">⌘P</span>
+          </div>
+        </div>
+
+        <!-- 树控制条 -->
+        <div class="tree-actions-bar">
+          <div class="tree-action-group">
+            <button id="btn-tree-expand" type="button" class="icon-btn xs" title="展开目录（至 4 层）" aria-label="展开目录"></button>
+            <button id="btn-tree-collapse" type="button" class="icon-btn xs" title="一键全部收起" aria-label="全部收起"></button>
+            <button id="btn-tree-locate" type="button" class="icon-btn xs" title="定位当前打开的文件" aria-label="定位当前打开文件"></button>
+            <button id="btn-tree-ignored" type="button" class="icon-btn xs" title="切换忽略目录透视 (.git / node_modules)" aria-label="切换忽略目录透视" aria-pressed="false"></button>
+          </div>
+          <div class="seg-control compact-seg" role="group" aria-label="目录树密度">
+            <button id="btn-density-comfortable" type="button" class="seg-tab xs active" data-density="comfortable" title="舒适密度">舒适</button>
+            <button id="btn-density-compact" type="button" class="seg-tab xs" data-density="compact" title="紧凑密度">紧凑</button>
+          </div>
+        </div>
+
+        <!-- 搜索模式筛选胶囊栏（仅输入搜索词或手动激活搜索时展示） -->
+        <div id="search-filters-bar" class="search-filters-bar hidden" role="group" aria-label="搜索结果筛选">
+          <button type="button" class="filter-pill active" data-filter="all">全部 <span class="filter-cnt" data-cnt="all">0</span></button>
+          <button type="button" class="filter-pill" data-filter="code">代码 <span class="filter-cnt" data-cnt="code">0</span></button>
+          <button type="button" class="filter-pill" data-filter="markdown">MD <span class="filter-cnt" data-cnt="markdown">0</span></button>
+          <button type="button" class="filter-pill amber" data-filter="changed">变更 <span class="filter-cnt" data-cnt="changed">0</span></button>
+        </div>
+
+        <!-- 目录元信息条 -->
+        <div class="tree-meta-bar">
+          <span id="tree-meta-left" class="tree-meta-root mono ellipsis">根目录</span>
+          <span id="tree-meta-right" class="tree-meta-hint">双击 → Finder</span>
+        </div>
+
+        <!-- 目录树节点列表 / 模糊搜索结果列表 -->
+        <div id="tree-list" class="tree-list" role="tree" tabindex="0" aria-label="工作区目录与文件"></div>
+        <div id="search-results-list" class="tree-list search-results hidden" role="listbox" aria-label="搜索命中文件"></div>
+
+        <!-- 树底栏状态 -->
+        <div class="tree-footer">
+          <span id="tree-footer-stats" class="mono">准备就绪</span>
+          <span id="tree-footer-git" class="tree-footer-git"></span>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ==================== 本轮对话产出与词级 Diff 视图 ==================== -->
+    <main id="changes-view" class="changes-main hidden" aria-label="本轮产出与词级 Diff">
+      <!-- 顶部汇总统计条 -->
+      <section class="changes-summary-bar">
+        <div class="summary-cards" id="changes-summary-cards">
+          <div class="stat-pill"><span class="stat-label">涉及文件</span><strong id="stat-total" class="mono">0</strong></div>
+          <div class="stat-pill green"><span class="stat-label">新增</span><strong id="stat-added" class="mono">+0</strong></div>
+          <div class="stat-pill amber"><span class="stat-label">修改</span><strong id="stat-modified" class="mono">~0</strong></div>
+          <div class="stat-pill red"><span class="stat-label">删除</span><strong id="stat-deleted" class="mono">-0</strong></div>
+          <div class="stat-pill blue"><span class="stat-label">文档</span><strong id="stat-docs" class="mono">0</strong></div>
+        </div>
+        <div class="summary-actions">
+          <button id="btn-export-changes-copy" type="button" class="chip-btn xs" title="复制 Markdown 格式的本轮变更清单">
+            <span class="btn-ico" data-ico="copy"></span>
+            <span>复制清单</span>
+          </button>
+          <button id="btn-export-changes-download" type="button" class="chip-btn xs primary" title="导出本轮变更清单为 Markdown 文件">导出 MD</button>
+          <button id="btn-changes-refresh" type="button" class="icon-btn xs" title="刷新本轮产出与 Git 变更" aria-label="刷新本轮产出"></button>
+        </div>
+      </section>
+
+      <!-- 双栏主体：左轮次时间线 + 右词级 Diff -->
+      <div class="changes-split">
+        <aside class="changes-rounds-pane" aria-label="按轮次变更文件清单">
+          <div class="changes-filter-head">
+            <div class="seg-control compact-seg" role="group" aria-label="产出筛选">
+              <button type="button" class="seg-tab xs active-blue" data-change-filter="all">全部</button>
+              <button type="button" class="seg-tab xs" data-change-filter="changed">变更</button>
+              <button type="button" class="seg-tab xs" data-change-filter="docs">文档</button>
+            </div>
+            <span id="changes-repo-tag" class="mono changes-repo-tag"></span>
+          </div>
+          <div id="changes-rounds-list" class="changes-rounds-list"></div>
+        </aside>
+
+        <section class="diff-viewer-pane" aria-label="离线词级 Diff 复核器">
+          <div id="diff-empty" class="diff-empty">
+            <div class="empty-card glass-popover compact">
+              <h3>选择左侧任意变更文件</h3>
+              <p>即刻查看离线词级 Diff 复核、并排/统一视图切换，并可将任意变更块一键回传 AI 审查。</p>
+            </div>
+          </div>
+
+          <div id="diff-active" class="diff-active hidden">
+            <div class="diff-toolbar">
+              <div class="diff-file-title">
+                <span id="diff-status-badge" class="git-badge git-m">M</span>
+                <span id="diff-file-path" class="mono ellipsis"></span>
+                <span id="diff-counts" class="diff-counts mono"></span>
+                <span id="diff-source-tag" class="mini-pill"></span>
+              </div>
+              <div class="diff-actions">
+                <div class="seg-control compact-seg" role="group" aria-label="Diff 展示模式">
+                  <button type="button" class="seg-tab xs active-blue" data-diff-mode="unified">统一</button>
+                  <button type="button" class="seg-tab xs" data-diff-mode="split">并排</button>
+                </div>
+                <button id="btn-diff-open-preview" type="button" class="chip-btn xs">打开预览</button>
+                <button id="btn-diff-finder" type="button" class="chip-btn xs green">Finder</button>
+                <button id="btn-diff-send-all" type="button" class="chip-btn xs primary">回传 AI 审查</button>
+              </div>
+            </div>
+            <div id="diff-content" class="diff-content"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ==================== 划词 / 选行液态玻璃浮动操作条 ==================== -->
+    <div id="selection-popover" class="glass-popover selection-popover hidden" role="dialog" aria-label="选区直发 AI 操作条">
+      <div class="sel-pop-head">
+        <div class="sel-pop-meta">
+          <span id="sel-ref-badge" class="mention-chip">@file#L1</span>
+          <span id="sel-stats" class="sel-stats">1 行</span>
+        </div>
+        <div class="sel-pop-head-right">
+          <button id="btn-sel-copy-ref" type="button" class="chip-btn xxs" title="复制带行号引用">复制引用</button>
+          <button id="btn-sel-close" type="button" class="icon-btn xxs" title="关闭操作条" aria-label="关闭操作条">×</button>
+        </div>
+      </div>
+
+      <div class="sel-input-row">
+        <input
+          id="sel-prompt-input"
+          type="text"
+          class="sel-prompt-input"
+          placeholder="输入对选中片段的提问或修改要求…（Enter 直发）"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="sel-pop-foot">
+        <div class="sel-quick-prompts">
+          <button type="button" class="chip-btn xxs" data-quick-prompt="请详细解释这段代码的实现逻辑与关键边界：">解释代码</button>
+          <button type="button" class="chip-btn xxs" data-quick-prompt="请帮我排查这段代码潜在的隐患、边界异常与安全问题：">排查隐患</button>
+          <button type="button" class="chip-btn xxs" data-quick-prompt="请帮我重构优化这段代码，提升可读性与健壮性：">重构优化</button>
+        </div>
+        <div class="sel-submit-actions">
+          <button
+            id="btn-sel-add-basket"
+            type="button"
+            class="chip-btn xs amber"
+            title="加入跨文件待发批注篮；Antigravity 宿主内同步调用原生 addArtifactComment 暂存"
+          >+ 加入批注篮</button>
+          <button id="btn-sel-send-now" type="button" class="chip-btn xs primary">直接发给 AI</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 跨文件待发批注篮抽屉 ==================== -->
+    <aside id="annotations-drawer" class="glass-popover annotations-drawer hidden" role="dialog" aria-label="跨文件待发批注篮">
+      <div class="ann-head">
+        <div class="ann-title-group">
+          <strong>待发批注暂存篮</strong>
+          <span id="ann-drawer-badge" class="mini-pill amber">0 条</span>
+        </div>
+        <button id="btn-ann-close" type="button" class="icon-btn xxs" title="收起批注篮" aria-label="收起批注篮">×</button>
+      </div>
+      <div id="ann-list" class="ann-list"></div>
+      <div class="ann-foot">
+        <div class="ann-foot-left">
+          <button id="btn-ann-clear" type="button" class="link-btn danger">清空</button>
+          <label class="ann-check-label">
+            <input id="chk-ann-clear-after-send" type="checkbox" checked />
+            <span>发后清空</span>
+          </label>
+        </div>
+        <div class="ann-foot-right">
+          <button
+            id="btn-ann-stage-host"
+            type="button"
+            class="chip-btn xs amber"
+            title="将篮中批注同步暂存到 Antigravity 宿主待发队列（随下一条消息带给 AI）"
+          >同步宿主暂存</button>
+          <button id="btn-ann-send-all" type="button" class="chip-btn xs primary">合并发给 AI</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== 右键液态玻璃上下文菜单 ==================== -->
+    <div id="context-menu" class="glass-popover ctx-menu floating-ctx hidden" role="menu" aria-label="文件操作菜单"></div>
+
+    <!-- ==================== ⌘K 全局液态玻璃命令面板 ==================== -->
+    <div id="cmd-backdrop" class="cmd-backdrop hidden" aria-hidden="true">
+      <div id="cmd-palette" class="glass-popover cmd-palette" role="dialog" aria-modal="true" aria-label="全局命令面板">
+        <div class="cmd-input-wrap">
+          <span class="search-ico" data-ico="search" aria-hidden="true"></span>
+          <input
+            id="cmd-input"
+            type="text"
+            class="cmd-input"
+            placeholder="输入命令、主题名或最近访问的文件…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="搜索命令或文件"
+          />
+          <span class="kbd">Esc</span>
+        </div>
+        <div id="cmd-list" class="cmd-list" role="listbox"></div>
+        <div class="cmd-foot">
+          <span><span class="kbd">↑↓</span> 选择 · <span class="kbd">↩</span> 执行</span>
+          <span>纯本地离线工作台</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 悬浮 Toast 容器 ==================== -->
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script src="/material-icons.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

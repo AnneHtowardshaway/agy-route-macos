@@ -12,3 +12,11 @@ node_modules/
 .env.*
 /docs/plans/
 /docs/relay/
+shared-user-data/
+AGY-Studio-v*-发行版-Mac*
+.local-overlay-backup/
+backups-archive/
+snapshots/
+.build/
+*.local.*
+private.*

@@ -1,0 +1,32 @@
+{
+  "agy-floating-hud-tracker": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/run_hud_tracker.sh",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/run_hud_tracker.sh",
+        "timeout": 5
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/run_hud_tracker.sh",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/run_hud_tracker.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -10,10 +10,10 @@ Native Rust + GPUI Desktop App · Zero Node.js / Zero Python Runtime · 100% Loc
 
 [简体中文](./README.md) · **English**
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%20%26%20x64-0078D4?style=flat-square)](https://github.com/weidu12123/agy-route/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%20%26%20x64-0078D4?style=flat-square)](https://github.com/AnneHtowardshaway/agy-route-macos/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](./LICENSE)
-[![Release](https://img.shields.io/github/v/release/weidu12123/agy-route?style=flat-square&label=Release&color=6366F1)](https://github.com/weidu12123/agy-route/releases)
+[![Release](https://img.shields.io/github/v/release/AnneHtowardshaway/agy-route-macos?style=flat-square&label=Release&color=6366F1)](https://github.com/AnneHtowardshaway/agy-route-macos/releases)
 
 [Why agy-route?](#-why-agy-route) · [Features](#-features) · [3-Minute Quick Start](#-3-minute-quick-start-windows--macos) · [Advanced](#-advanced) · [Security & Privacy](#-security-privacy--local-first-design) · [FAQ](#-faq) · [Roadmap](#-roadmap)
 
@@ -117,7 +117,7 @@ Ships with a standard JSON-RPC 2.0 stdio MCP server (`agy-route-cli mcp`) exposi
 
 ### Step 1: Download & Install
 
-Grab the latest build for your OS from [**Releases**](https://github.com/weidu12123/agy-route/releases) (built automatically on GitHub Actions runners with SHA256 checksums):
+Grab the latest build for your OS from [**Releases**](https://github.com/AnneHtowardshaway/agy-route-macos/releases) (built automatically on GitHub Actions runners with SHA256 checksums):
 
 - **macOS (Apple Silicon & Intel)**:
   - **DMG Installer**: `agy-route-vX.Y.Z-macos-arm64.dmg` (or `macos-x86_64.dmg`) — open the image and drag `agy-route.app` into `Applications`. (For ad-hoc signed builds, right-click → Open on first launch or run `xattr -cr /Applications/agy-route.app`.)
@@ -235,6 +235,10 @@ agy-route-cli autostart on            # Enable silent minimized startup
 > Requires **macOS 12+** (`arm64` / `x86_64`) or **Windows 10 / 11 (x64)** and **Rust ≥ 1.85** (`edition = "2024"`).
 
 ```bash
+# 0. Clone standalone repository
+git clone https://github.com/AnneHtowardshaway/agy-route-macos.git
+cd agy-route-macos
+
 # 1. Run full test suite (unit + real-TCP bridge E2E + headless GPUI UI tests)
 cargo test
 
@@ -249,6 +253,32 @@ cargo build --release
 ```
 
 </details>
+
+---
+
+## 🧩 Integrated macOS Customization Modules (`renovation/`)
+
+This repository includes sanitized public macOS customization modules under [`renovation/`](./renovation/README.md) alongside a repeatable, idempotent local-update ingestion script ([`scripts/sync-agy-renovation.sh`](./scripts/sync-agy-renovation.sh)):
+
+- **`renovation/local-overlay/`**: Cross-version Local Overlay auto-replay patch layer (`apply-overlay.mjs`, `patches/`, and unit tests).
+- **`renovation/agy-mac-inherit-kit/`**: macOS cross-version TCC permission & config inheritance kit (`bootstrap-install.sh`, `agy-studio-manager.sh`, `agy-studio.command`, `agy-heal.command`, and zero-PII preset `presets/recommended.agypack.json`); see [`renovation/AGY-Studio-Mac一键继承使用说明.md`](./renovation/AGY-Studio-Mac一键继承使用说明.md).
+- **`renovation/external-plugins/`**: External plugin source code — `workspace-explorer/` and `agy-floating-hud/` (upstream MIT `LICENSE` and `UPSTREAM_BASE.md` preserved; precompiled `.app` bundles are excluded and built locally on demand via `scripts/safe-deploy.sh` or `install.sh`).
+
+> Private runtime state (`shared-user-data/`), official release archives (`AGY-Studio-v*-发行版-Mac*`, `*.zip`), and compiled artifacts (`*.app/`, Mach-O/ELF binaries) are hard-excluded and never tracked.
+
+To ingest future updates from a local `agy_Renovation` workspace or run the standalone zero-PII gate:
+
+```bash
+# 1. Dry-run diff & deterministic sanitization preview (zero writes)
+./scripts/sync-agy-renovation.sh --dry-run
+
+# 2. Idempotent sync + automatic zero-PII gate (default source: $AGY_RENOVATION_DIR or ../agy_Renovation)
+./scripts/sync-agy-renovation.sh
+./scripts/sync-agy-renovation.sh --source /path/to/agy_Renovation
+
+# 3. Standalone read-only zero-PII & hygiene audit (works without a local source dir; CI-safe)
+./scripts/sync-agy-renovation.sh --check
+```
 
 ---
 
@@ -295,7 +325,8 @@ A: Moving the portable folder on the same machine is seamless — startup self-h
 
 ## 🙏 Acknowledgements & License
 
-- Special thanks to [@AnneHtowardshaway](https://github.com/AnneHtowardshaway) for contributing native macOS support (PR #1), the source-level anti-correlation audit (Issue #2), and Google TLS preflight / one-click privacy masking / Gemini Web Bridge / Cockpit Tools import (PR #3).
+- This standalone repository ([AnneHtowardshaway/agy-route-macos](https://github.com/AnneHtowardshaway/agy-route-macos)) is derived from and builds upon the original upstream project [weidu12123/agy-route](https://github.com/weidu12123/agy-route) (MIT License), with full original copyright and license notices preserved.
+- Special thanks to the original upstream project and [@AnneHtowardshaway](https://github.com/AnneHtowardshaway) for native macOS support (PR #1), the source-level anti-correlation audit (Issue #2), and Google TLS preflight / one-click privacy masking / Gemini Web Bridge / Cockpit Tools import (PR #3).
 - Embedded pure-browser IDE enhancement modules (`assets/native_ui/`) are adapted from [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) under the MIT License (see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)).
 - Isolated browser workflows are powered by [Camoufox](https://github.com/daijro/camoufox); desktop UI is built with [GPUI](https://www.gpui.rs/).
 - Community & Discussions: [LINUX DO](https://linux.do) — thanks to the community for early testing and feedback.

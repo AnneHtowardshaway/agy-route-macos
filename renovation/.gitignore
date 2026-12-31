@@ -1,0 +1,43 @@
+# macOS & OS clutter
+.DS_Store
+._*
+
+# Build & runtime artifacts
+node_modules/
+.build/
+dist/
+__pycache__/
+*.pyc
+*.pyo
+*.o
+*.so
+*.dylib
+*.dSYM/
+*.app/
+
+# Archives, logs, databases & local secrets
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.dmg
+*.pkg
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.local.*
+private.*
+
+# Local AGY Studio workspace runtime data & release packages (never commit)
+shared-user-data/
+AGY-Studio-v*/
+current
+backups-archive/
+snapshots/
+.local-overlay-backup/
+.local-overlay-state.json
+design-proposals/

@@ -1,0 +1,12 @@
+{
+  "name": "workspace-explorer",
+  "displayName": "文件工作台 · Workspace Explorer",
+  "version": "1.1.0",
+  "description": "零侵入 Antigravity 右侧辅助面板文件列表增强插件（主展示区位于右侧栏，不入侵左侧栏）：内置 Material Icon Theme 官方全量文件夹图标集、多工作区实时同步、懒加载目录树与收起态变更聚合徽标、非连续模糊搜索与 ⌘K 命令面板、双击直达 macOS Finder、相对/绝对/AI @引用路径复制、离线高保真 Markdown 预览与大纲、Onyx 同源代码高亮与 ⌘F 查找、划词直发 AI / 原生批注附挂与跨文件待发批注篮、对话产出轮次时间线与词级 Diff，以及 4 套融合液态光学主题。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开右侧文件工作台浏览当前项目目录结构",
+    "查看本轮对话产出和修改过的文件及词级 Diff",
+    "帮我分析文件工作台中暂存的跨文件批注清单"
+  ]
+}

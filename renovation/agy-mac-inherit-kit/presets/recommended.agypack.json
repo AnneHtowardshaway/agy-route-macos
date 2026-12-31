@@ -1,0 +1,114 @@
+{
+  "format": "agypack",
+  "schemaVersion": "1.0.0",
+  "mode": "public",
+  "exportedAt": "2026-12-07T00:00:00.000Z",
+  "zeroPiiStripped": true,
+  "payload": {
+    "theme": "dark",
+    "themeMode": "dark",
+    "lang": "zh",
+    "activeProfile": "codex-full",
+    "pluginMode": "copy",
+    "layers": {
+      "l1": {
+        "enabled": true,
+        "version": "v3.3.70",
+        "brandLock": true,
+        "winCheckUpdatesMenu": false,
+        "swarmCnAlias": true
+      },
+      "l2": {
+        "enabled": true,
+        "version": "v1.0.10",
+        "meter": true,
+        "chinese": true,
+        "proxy": false,
+        "proxyPort": 7897,
+        "unlock256kLocked": true
+      },
+      "l3": {
+        "enabled": true,
+        "version": "v2.5.1",
+        "groupCount": 4,
+        "keepNativeCollapse": true,
+        "taskbarBadge": true,
+        "sectionQuickCreate": true,
+        "expandAllProjectConvos": false
+      },
+      "l4": {
+        "enabled": true,
+        "version": "v1.6.0",
+        "mode": "codex",
+        "defaultExpandOuter": true,
+        "shiftCascade": true,
+        "copyMarkdownBtn": true,
+        "relaxScrollLimits": false,
+        "forceConversationNavigator": false,
+        "foldLongReplies": false,
+        "foldLongRepliesDefault": "collapsed",
+        "hdImageViewer": true,
+        "hdImageAutoFitWidth": "tall",
+        "topbarThemeSwitcher": true
+      },
+      "l5": {
+        "enabled": true,
+        "version": "v1.4.3",
+        "autoDetectCodePaste": true,
+        "autoIndentOnEnter": true,
+        "syntaxHighlight": true,
+        "compactParagraphs": true,
+        "topEdgeFade": true,
+        "codeFontSize": 13,
+        "codeMaxHeight": 260
+      },
+      "l6": {
+        "enabled": true,
+        "version": "v1.2.3",
+        "hoverPreview": true,
+        "autoHideOnComplete": true,
+        "hideOnApprovalCard": true
+      }
+    },
+    "rulesOverlay": {
+      "zhCN": true,
+      "topThinkingBlock": true,
+      "bottomNextSteps": true,
+      "rootCauseAndTwoFailStop": true,
+      "recycleBinOnly": true,
+      "versionedSave": true,
+      "codexPhasePreamble": true
+    },
+    "plugins": {
+      "planTracker": {
+        "installed": true,
+        "version": "v1.5.3",
+        "timelineMode": "auto",
+        "swarmLayout": "grid2"
+      },
+      "codexBridge": {
+        "installed": true,
+        "version": "v1.2.1",
+        "templateMode": "sanitized-core"
+      },
+      "agyMemory": {
+        "installed": true,
+        "version": "v1.3.2",
+        "enabled": true,
+        "allowToolChats": true,
+        "includeCodexMemory": true,
+        "includeMembank": true,
+        "externalVaultMaxChars": 6000,
+        "toolFilterMode": "recommended",
+        "injectionDisplayMode": "subtle"
+      }
+    },
+    "rulesSyncMode": "modular",
+    "advanced": {
+      "enableDevTools": false,
+      "orchestratorExecutorUnlock": false,
+      "fontSizeUnlock": false
+    }
+  },
+  "integritySha256": "e058967fc759fa1d7425307ca1d2ddf4da289a0057bb4aa07ba16a1cfbc54289"
+}

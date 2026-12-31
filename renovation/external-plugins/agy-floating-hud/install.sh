@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_NAME="agy-floating-hud"
+TARGET_DIR="${HOME}/.gemini/config/plugins/${PLUGIN_NAME}"
+DATA_DIR="${HOME}/.gemini/antigravity/plugin_data/${PLUGIN_NAME}"
+TRASH_DIR="${AGY_TRASH_DIR:-${HOME}/.Trash}"
+
+move_to_trash() {
+  local src_path="$1"
+  [[ -e "$src_path" || -L "$src_path" ]] || return 0
+  mkdir -p "$TRASH_DIR" 2>/dev/null || true
+  local base_name ts dest
+  base_name="$(basename "$src_path")"
+  ts="$(date +%Y%m%d-%H%M%S)"
+  dest="${TRASH_DIR}/${base_name}.agy-hud-trash-${ts}-$$"
+  mv "$src_path" "$dest"
+}
+
+invoke_working_swiftc() {
+  local out="" rc=0
+  if command -v swiftc >/dev/null 2>&1; then
+    out="$(swiftc --version </dev/null 2>&1)" || rc=$?
+    if [[ "$rc" -eq 0 ]] && ! printf '%s' "$out" | grep -qiE 'xcode license|xcodebuild -license'; then
+      swiftc "$@"
+      return $?
+    fi
+  fi
+  local clt_dir="/Library/Developer/CommandLineTools"
+  local clt_swiftc="${clt_dir}/usr/bin/swiftc"
+  local clt_sdk="${clt_dir}/SDKs/MacOSX.sdk"
+  if [[ -x "$clt_swiftc" ]]; then
+    if [[ -d "$clt_sdk" ]]; then
+      DEVELOPER_DIR="$clt_dir" "$clt_swiftc" -sdk "$clt_sdk" "$@"
+    else
+      DEVELOPER_DIR="$clt_dir" "$clt_swiftc" "$@"
+    fi
+    return $?
+  fi
+  swiftc "$@"
+}
+
+usage() {
+  cat <<EOF
+Usage: ./install.sh [OPTIONS]
+
+Build and install AGY Floating HUD for Antigravity 2.0 Desktop (macOS).
+
+Options:
+  --link         Symlink ${TARGET_DIR} to this directory (default)
+  --copy         Copy plugin files into ${TARGET_DIR}
+  --rebuild      Force recompiling macos/AgyFloatingHud.app
+  --no-launch    Do not auto-start AgyFloatingHud.app immediately after install
+  --uninstall    Stop helper and remove ${TARGET_DIR}
+  -h, --help     Show this help message
+EOF
+}
+
+MODE="link"
+REBUILD=0
+AUTO_LAUNCH=1
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --link)
+      MODE="link"
+      shift
+      ;;
+    --copy)
+      MODE="copy"
+      shift
+      ;;
+    --rebuild)
+      REBUILD=1
+      shift
+      ;;
+    --no-launch)
+      AUTO_LAUNCH=0
+      shift
+      ;;
+    --uninstall)
+      pkill -x AgyFloatingHud 2>/dev/null || true
+      move_to_trash "${TARGET_DIR}"
+      echo "Stopped AgyFloatingHud and moved ${TARGET_DIR} to Trash"
+      exit 0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+chmod +x "${SCRIPT_DIR}/install.sh" "${SCRIPT_DIR}/hooks/hud_tracker.py"
+
+# Build native macOS Floating HUD app bundle
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  HUD_SRC="${SCRIPT_DIR}/macos/AgyFloatingHud.swift"
+  HUD_APP="${SCRIPT_DIR}/macos/AgyFloatingHud.app"
+  HUD_BIN="${HUD_APP}/Contents/MacOS/AgyFloatingHud"
+  HUD_PLIST="${HUD_APP}/Contents/Info.plist"
+
+  if [[ "${REBUILD}" == "1" || ! -x "${HUD_BIN}" || "${HUD_SRC}" -nt "${HUD_BIN}" || "${BASH_SOURCE[0]}" -nt "${HUD_BIN}" ]]; then
+    echo "Compiling native macOS Dynamic Capsule HUD (AgyFloatingHud.app)..."
+    mkdir -p "${HUD_APP}/Contents/MacOS"
+    cat > "${HUD_PLIST}" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>AgyFloatingHud</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.biTQm.agy-floating-hud</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>AGY Floating HUD</string>
+  <key>CFBundleDisplayName</key>
+  <string>AGY Floating HUD</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+    TARGET_ARCH="$(uname -m)"
+    pkill -x AgyFloatingHud 2>/dev/null || true
+    invoke_working_swiftc -target "${TARGET_ARCH}-apple-macosx14.0" -swift-version 5 -parse-as-library -O \
+      -lsqlite3 -framework Cocoa -framework AppKit -framework SwiftUI -framework QuartzCore \
+      "${HUD_SRC}" -o "${HUD_BIN}"
+    codesign --force --deep --sign - "${HUD_APP}" >/dev/null 2>&1 || true
+    echo "Built & signed ${HUD_APP}"
+  fi
+fi
+
+mkdir -p "${HOME}/.gemini/config/plugins" "${DATA_DIR}"
+move_to_trash "${TARGET_DIR}"
+
+if [[ "${MODE}" == "copy" ]]; then
+  mkdir -p "${TARGET_DIR}"
+  rsync -a --exclude '.git' --exclude '.DS_Store' --exclude '__pycache__' "${SCRIPT_DIR}/" "${TARGET_DIR}/"
+  chmod +x "${TARGET_DIR}/install.sh" "${TARGET_DIR}/hooks/hud_tracker.py"
+  echo "Copied ${SCRIPT_DIR} -> ${TARGET_DIR}"
+else
+  ln -s "${SCRIPT_DIR}" "${TARGET_DIR}"
+  echo "Linked ${TARGET_DIR} -> ${SCRIPT_DIR}"
+fi
+
+if [[ "${AUTO_LAUNCH}" == "1" && "$(uname -s)" == "Darwin" ]]; then
+  FAST_BRIDGE_JSON="${DATA_DIR}/fast_bridge.json"
+  if [[ -f "${FAST_BRIDGE_JSON}" ]]; then
+    FB_PID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pid",""))' "${FAST_BRIDGE_JSON}" 2>/dev/null || true)"
+    if [[ -n "${FB_PID}" ]]; then
+      kill -TERM "${FB_PID}" 2>/dev/null || true
+    fi
+  fi
+
+  SIDECAR_LOG="${HOME}/.gemini/antigravity/sidecar_data/${PLUGIN_NAME}/floating_hud/logs/sidecar.log"
+  if [[ -f "${SIDECAR_LOG}" ]]; then
+    for PORT in $(grep -Eo '127\.0\.0\.1:[0-9]+' "${SIDECAR_LOG}" | tail -n 5 | cut -d: -f2 | sort -u || true); do
+      SIDECAR_PID="$(lsof -ti tcp:"${PORT}" -sTCP:LISTEN 2>/dev/null | head -n 1 || true)"
+      if [[ -n "${SIDECAR_PID}" ]]; then
+        kill -TERM "${SIDECAR_PID}" 2>/dev/null || true
+      fi
+    done
+  fi
+
+  ACTIVE_APP="${TARGET_DIR}/macos/AgyFloatingHud.app"
+  if [[ -d "${ACTIVE_APP}" ]]; then
+    pkill -x AgyFloatingHud 2>/dev/null || true
+    sleep 0.2
+    open -g -a "${ACTIVE_APP}"
+    echo "Launched AGY Floating HUD on desktop (right-click HUD or open Antigravity side panel to configure)."
+  fi
+fi

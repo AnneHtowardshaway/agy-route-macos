@@ -344,8 +344,8 @@ pub fn project_info_json() -> Value {
     json!({
         "name": "agy-route",
         "version": PLUGIN_VERSION,
-        "repo": "weidu12123/agy-route",
-        "githubUrl": "https://github.com/weidu12123/agy-route",
+        "repo": "AnneHtowardshaway/agy-route-macos",
+        "githubUrl": "https://github.com/AnneHtowardshaway/agy-route-macos",
         "managedBy": "agy-route"
     })
 }
@@ -686,6 +686,14 @@ mod tests {
         assert!(!src.contains("function installSidebarFolderDrop"));
         // BUG-P1-21：UP 谓词仅匹配箭头函数参数签名头，避免 Antigravity 2.43.1 文本输入包装组件 SJc 误命中
         assert!(MOD_BINDINGS.contains("find('UP',s=>{const h=s.split(/\\}\\)\\s*=>/)[0];"));
+        // 独立仓库元数据指向 AnneHtowardshaway/agy-route-macos
+        let proj = project_info_json();
+        assert_eq!(proj["repo"], "AnneHtowardshaway/agy-route-macos");
+        assert_eq!(
+            proj["githubUrl"],
+            "https://github.com/AnneHtowardshaway/agy-route-macos"
+        );
+        assert!(src.contains("AnneHtowardshaway/agy-route-macos"));
     }
 
     #[test]

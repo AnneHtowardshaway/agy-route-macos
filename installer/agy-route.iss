@@ -12,8 +12,8 @@
 #endif
 
 #define MyAppName "agy-route"
-#define MyAppPublisher "weidu12123"
-#define MyAppURL "https://github.com/weidu12123/agy-route"
+#define MyAppPublisher "AnneHtowardshaway"
+#define MyAppURL "https://github.com/AnneHtowardshaway/agy-route-macos"
 #define MyAppExeName "agy-route.exe"
 
 [Setup]
