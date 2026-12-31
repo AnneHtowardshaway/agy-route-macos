@@ -1868,7 +1868,7 @@
       const hostSyncedAt = Number(hostAcct?.syncedAtMs) || 0;
       const activeEmail = resolveLiveAccountEmail() || quotaEmail(hostAcct?.email);
 
-      if (hostGroups.length > 0 && (!localGroups.length || hostSyncedAt >= localFetchedAt)) {
+      if (hostGroups.length > 0 && (!localGroups.length || (hostSyncedAt > 0 && (localFetchedAt <= 0 || hostSyncedAt >= localFetchedAt)))) {
         return {
           response: { groups: hostGroups },
           fetchedAt: hostSyncedAt,
@@ -1918,14 +1918,14 @@
       }
       const normalized = unwrapQuotaPayload(liveEvent);
       if (!normalized || !normalized.groups.length) return;
-      const fetchedAt = Number.isFinite(liveEvent.fetchedAt) && liveEvent.fetchedAt > 0 ? liveEvent.fetchedAt : Date.now();
+      const fetchedAt = Number.isFinite(liveEvent.fetchedAt) && liveEvent.fetchedAt > 0 ? liveEvent.fetchedAt : 0;
       const cap = adapter.capabilities?.() || {};
       const email = resolveLiveAccountEmail(cap);
-      if (quotaSnapshot && quotaSnapshot.email === email && lastLocalQuotaFetchedAt > 0 && fetchedAt < lastLocalQuotaFetchedAt) {
+      if (quotaSnapshot && quotaSnapshot.email === email && lastLocalQuotaFetchedAt > 0 && (fetchedAt <= 0 || fetchedAt < lastLocalQuotaFetchedAt)) {
         return;
       }
-      lastLocalQuotaFetchedAt = Math.max(lastLocalQuotaFetchedAt, fetchedAt);
-      lastAccountAt = fetchedAt;
+      if (fetchedAt > 0) lastLocalQuotaFetchedAt = Math.max(lastLocalQuotaFetchedAt, fetchedAt);
+      lastAccountAt = fetchedAt || Date.now();
       lastAccountFailAt = 0;
       const snapshot = {
         response: normalized,
@@ -1949,7 +1949,9 @@
       // preventing stale passive Redux data from ever bouncing back over a fresher agy-route refresh.
       const hostAcct = resolveActiveAccountRecord();
       const hostSyncedAt = Number(hostAcct?.syncedAtMs) || 0;
-      const isStrictlyNewerThanHost = !hostSyncedAt || fetchedAt > hostSyncedAt;
+      const isStrictlyNewerThanHost = hostSyncedAt <= 0
+        ? (!hostAcct?.groups?.length || fetchedAt > 0)
+        : (fetchedAt > 0 && fetchedAt > hostSyncedAt);
       const sig = `${email}|${quotaGroupsSig(normalized.groups)}`;
       if (options.multiAccount && !switchingInProgress && isStrictlyNewerThanHost && sig !== syncingHostQuotaSig && sig !== lastSyncedHostQuotaSig) {
         syncingHostQuotaSig = sig;
@@ -1960,6 +1962,7 @@
             avatarUrl: cap.avatarUrl || '',
             tier: { id: cap.planId || '', name: cap.plan || '' },
             groups: normalized.groups,
+            ...(fetchedAt > 0 ? { fetchedAtMs: fetchedAt } : {}),
             availableModels: Array.isArray(cap.models) ? cap.models.map(m => m?.modelId || m?.label || '').filter(Boolean) : []
           }
         }).then(next => {

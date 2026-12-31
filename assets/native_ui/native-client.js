@@ -87,18 +87,31 @@
           return { groups: base.groups, readFailed: Boolean(base.readFailed), stale: Boolean(base.readFailed) };
         })();
     if (!normalized || !Array.isArray(normalized.groups) || !normalized.groups.length) return null;
+    const rawTs = Number(raw?.fetchedAt);
     return {
       response: normalized,
       source,
-      fetchedAt: Date.now(),
+      fetchedAt: Number.isFinite(rawTs) && rawTs > 0 ? rawTs : Date.now(),
       stale: Boolean(normalized.stale)
     };
   };
   let lastPassiveQuota = null;
+  const clearPassiveQuota = () => {
+    lastPassiveQuota = null;
+    try { delete globalThis.__agyLastPassiveQuota; } catch { globalThis.__agyLastPassiveQuota = null; }
+  };
   const rememberPassiveQuota = parsed => {
     if (!parsed?.response?.groups?.length) return parsed;
     if (!lastPassiveQuota || (parsed.fetchedAt || 0) >= (lastPassiveQuota.fetchedAt || 0)) {
       lastPassiveQuota = parsed;
+      // 供 Rust 3 秒只读 CDP 探针读取最新被动 RPC 配额与真实时间戳，避免陈旧 Redux 倒灌
+      try {
+        globalThis.__agyLastPassiveQuota = {
+          groups: parsed.response.groups,
+          fetchedAt: parsed.fetchedAt,
+          source: parsed.source || 'passive'
+        };
+      } catch {}
     }
     return parsed;
   };
@@ -162,7 +175,10 @@
       }
     } catch {}
     if (fromRedux && lastPassiveQuota) {
-      return (lastPassiveQuota.fetchedAt || 0) > (fromRedux.fetchedAt || 0) ? lastPassiveQuota : fromRedux;
+      if (fromRedux.stale && !lastPassiveQuota.stale) return lastPassiveQuota;
+      const passiveTs = Number(lastPassiveQuota.fetchedAt) || 0;
+      const reduxTs = Number(fromRedux.fetchedAt) || 0;
+      return passiveTs >= reduxTs ? lastPassiveQuota : fromRedux;
     }
     return fromRedux || lastPassiveQuota || null;
   }
@@ -196,7 +212,7 @@
         const prevParts = lastAuthKey.split('|');
         if (signedOut || prevParts[1] !== String(authCount) || (prevParts[2] && userEmail && prevParts[2] !== userEmail)) {
           lastQuotaSig = '';
-          lastPassiveQuota = null;
+          clearPassiveQuota();
           try { listener({ kind: 'auth-reset', signedOut, email: userEmail }); } catch {}
         }
       }
@@ -2213,6 +2229,6 @@
     });
   }
   globalThis.__agyNativeAdapter = { version,bundleHash,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, service, authService, cloudCodeService, retrieveUserQuotaSummary, readCachedLocalQuota, subscribeQuota, projectService, pinProjectsInSidebar, createProjectsFromDroppedEntries, loginSession, onLoginSessionChange, cancelAccountLogin, startAccountLogin, reconnectSshWindow, wrap, store, subscribeStore, router, overview, capabilities, isAutoCommitConversation, executionState, runningConversationIds, runningConversations, unreadCount, unreadConversations, conversationSummary, conversationDirectory, subagents, openSubagent, focusSideQuestion, composerCascadeId, fileTreeEntry, findComposer, composerAttachments, composerSupportsTextAttach, canAttachMention, attachFilesToComposer, attachFileToComposer, setEnabled, setContextLimit, setStageUpdates, setEfficientIO, setSidebarProjectLimit, installPage, fork, forkViaSideQuestion, forkPoint, nextBranchTitle, renameForkedConversation, renameConversation, setConversationUnread, setConversationPinned, setConversationArchived, stopConversation, deleteConversation, userMessage, extractFinalResponseFromSteps, finalResponseText, navigateTurn, replaceText, editAndResend,
-    dispose(){disposed=true;for(const fn of [...quotaSubCleanups]){try{fn();}catch{}}quotaSubCleanups.clear();restoreLoopbackFetchTap();quotaListeners.clear();liveActivityByConv.clear();optimisticTitles.clear();optimisticUnread.clear();trackedSideQuestions.clear();storeListeners.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)writeNativeHook(hookNames.resolve,originalResolve);if(originalSegmentRender&&readNativeHook(hookNames.segment)===stageSegmentRender)writeNativeHook(hookNames.segment,originalSegmentRender);if(originalSidebarItems&&hookNames.sidebarItems&&readNativeHook(hookNames.sidebarItems)===wrappedSidebarItems){writeNativeHook(hookNames.sidebarItems,originalSidebarItems);refreshSidebarList();}} };
+    dispose(){disposed=true;for(const fn of [...quotaSubCleanups]){try{fn();}catch{}}quotaSubCleanups.clear();restoreLoopbackFetchTap();clearPassiveQuota();quotaListeners.clear();liveActivityByConv.clear();optimisticTitles.clear();optimisticUnread.clear();trackedSideQuestions.clear();storeListeners.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)writeNativeHook(hookNames.resolve,originalResolve);if(originalSegmentRender&&readNativeHook(hookNames.segment)===stageSegmentRender)writeNativeHook(hookNames.segment,originalSegmentRender);if(originalSidebarItems&&hookNames.sidebarItems&&readNativeHook(hookNames.sidebarItems)===wrappedSidebarItems){writeNativeHook(hookNames.sidebarItems,originalSidebarItems);refreshSidebarList();}} };
   try { if (pageSource()) installRequestOverrides(); } catch {}
 })();

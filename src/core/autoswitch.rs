@@ -47,6 +47,9 @@ pub struct IdeLiveProbe {
     pub active_agent_count: usize,
     pub active_agent_titles: Vec<String>,
     pub quota_groups: Vec<LiveQuotaGroup>,
+    /// 配额数据自身的真实采集时间戳（毫秒，来自 Redux `fulfilledTimeStamp` 或被动 RPC 观测；缺失时为 `None`，严禁伪造为 `observed_at`）
+    #[serde(default)]
+    pub quota_fetched_at_ms: Option<i64>,
     pub depleted_group: Option<String>,
     /// 触发切换时观测到的最低剩余百分比（如 0 / 8 / 15）
     pub trigger_remaining_pct: Option<i32>,
@@ -699,6 +702,7 @@ pub async fn probe_running_ide_readonly(quota_group_mode: &str, trigger_pct: i32
                 probe.active_agent_count = 1;
             }
             probe.quota_groups = cdp_data.quota_groups;
+            probe.quota_fetched_at_ms = cdp_data.quota_fetched_at_ms;
             if let Some((grp, rem_pct)) = detect_triggered_group(
                 &probe.quota_groups,
                 probe.active_model.as_deref(),
@@ -792,6 +796,22 @@ pub fn merge_live_probe_into_account(acc: &mut AccountRecord, probe: &IdeLivePro
     }
 
     let snap = acc.quota.get_or_insert_with(Default::default);
+    let probe_ts_secs = probe
+        .quota_fetched_at_ms
+        .filter(|&ms| ms > 0)
+        .map(|ms| ms / 1000);
+    let has_existing_timestamped = !snap.quota_groups.is_empty() && snap.fetched_at > 0;
+    if has_existing_timestamped {
+        // 严格单调防回滚守卫：若账号已有带时间戳的非空配额，严禁无时间戳或更旧的 Redux 缓存倒灌覆盖（防 56→30→56 回旋镖）
+        let Some(incoming_ts) = probe_ts_secs else {
+            return false;
+        };
+        if incoming_ts <= snap.fetched_at {
+            return false;
+        }
+    }
+    let effective_ts = probe_ts_secs.unwrap_or(probe.observed_at);
+
     let mut merged_groups = groups;
     for pg in &mut merged_groups {
         if pg.description.is_none() {
@@ -807,12 +827,12 @@ pub fn merge_live_probe_into_account(acc: &mut AccountRecord, probe: &IdeLivePro
     }
     let old_fp = quota_groups_fingerprint(&snap.quota_groups);
     let new_fp = quota_groups_fingerprint(&merged_groups);
-    let age_secs = probe.observed_at.saturating_sub(snap.fetched_at);
+    let age_secs = effective_ts.saturating_sub(snap.fetched_at);
     if old_fp == new_fp && age_secs < 60 {
         return false;
     }
     snap.quota_groups = merged_groups;
-    snap.fetched_at = probe.observed_at;
+    snap.fetched_at = effective_ts;
     true
 }
 
@@ -845,6 +865,7 @@ struct CdpProbeData {
     active_model: Option<String>,
     is_turn_running: bool,
     quota_groups: Vec<LiveQuotaGroup>,
+    quota_fetched_at_ms: Option<i64>,
     ui_quota_exhausted: bool,
 }
 
@@ -860,7 +881,7 @@ struct CdpTarget {
 /// 纯只读前端状态提取脚本（不改动任何 DOM/Store，不发起任何网络请求）。
 const CDP_READONLY_PROBE_EXPR: &str = r#"(() => {
   try {
-    const out = { email: '', activeModel: '', isTurnRunning: false, quotaGroups: [], uiQuotaExhausted: false };
+    const out = { email: '', activeModel: '', isTurnRunning: false, quotaGroups: [], quotaFetchedAtMs: 0, uiQuotaExhausted: false };
     const root = document.getElementById('root') || document.body;
     const fiberKey = root && Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
     const visited = new Set();
@@ -917,7 +938,7 @@ const CDP_READONLY_PROBE_EXPR: &str = r#"(() => {
     const pickQuotaBase = st => {
       const queries = st.modelQuotaApi?.queries;
       if (queries && typeof queries === 'object') {
-        let best = null, bestTs = -1, bestIsAll = false, fallback = null, fbTs = -1;
+        let best = null, bestTs = 0, bestIsAll = false, fallback = null, fbTs = 0;
         for (const [k, q] of Object.entries(queries)) {
           if (/^scope:/i.test(k) || !q || typeof q !== 'object' || !q.data) continue;
           const d = q.data.quotaSummary || q.data.response || q.data;
@@ -933,16 +954,28 @@ const CDP_READONLY_PROBE_EXPR: &str = r#"(() => {
             fallback = d; fbTs = ts;
           }
         }
-        if (best) return best;
-        if (fallback) return fallback;
+        if (best) return { base: best, fetchedAtMs: bestTs };
+        if (fallback) return { base: fallback, fetchedAtMs: fbTs };
       }
-      return st.userStatus?.quotaSummary || st.quota || st.userQuota || null;
+      const fb = st.userStatus?.quotaSummary || st.quota || st.userQuota || null;
+      return fb ? { base: fb, fetchedAtMs: 0 } : null;
     };
-    if (store) {
-      const st = store.getState() || {};
+    const passiveMirror = (() => {
+      const p = globalThis.__agyLastPassiveQuota;
+      if (!p || typeof p !== 'object' || !Array.isArray(p.groups) || !p.groups.length) return null;
+      const ts = Number(p.fetchedAt) || 0;
+      return ts > 0 ? { base: { groups: p.groups }, fetchedAtMs: ts } : null;
+    })();
+    if (store || passiveMirror) {
+      const st = store ? (store.getState() || {}) : {};
       const us = st.userStatus || {};
       if (typeof us.email === 'string') out.email = us.email.trim();
-      const qBase = pickQuotaBase(st);
+      const reduxPicked = store ? pickQuotaBase(st) : null;
+      const chosen = (passiveMirror && (!reduxPicked || passiveMirror.fetchedAtMs >= reduxPicked.fetchedAtMs))
+        ? passiveMirror
+        : reduxPicked;
+      const qBase = chosen?.base || null;
+      out.quotaFetchedAtMs = Number(chosen?.fetchedAtMs) || 0;
       let rawGroups = Array.isArray(qBase?.groups) ? qBase.groups : [];
       if (!rawGroups.length && Array.isArray(qBase?.buckets) && qBase.buckets.length) {
         const grouped = new Map();
@@ -1067,6 +1100,13 @@ async fn probe_ide_via_cdp(port_file: &Path) -> Result<CdpProbeData> {
         }
         if primary_parsed.is_none() {
             primary_parsed = Some(p);
+        } else if let Some(ref cur) = primary_parsed {
+            let cur_ts = cur["quotaFetchedAtMs"].as_i64().unwrap_or(0);
+            let next_ts = p["quotaFetchedAtMs"].as_i64().unwrap_or(0);
+            let next_has_groups = p["quotaGroups"].as_array().is_some_and(|a| !a.is_empty());
+            if next_has_groups && next_ts > cur_ts {
+                primary_parsed = Some(p);
+            }
         }
     }
     let parsed = primary_parsed.ok_or_else(|| anyhow!("未能从任何 Antigravity Hub 页面读取 CDP 状态"))?;
@@ -1083,6 +1123,7 @@ async fn probe_ide_via_cdp(port_file: &Path) -> Result<CdpProbeData> {
         .map(ToOwned::to_owned);
     let is_turn_running = any_turn_running;
     let ui_quota_exhausted = any_ui_quota_exhausted;
+    let quota_fetched_at_ms = parsed["quotaFetchedAtMs"].as_i64().filter(|&ms| ms > 0);
 
     let mut quota_groups = Vec::new();
     if let Some(arr) = parsed["quotaGroups"].as_array() {
@@ -1119,6 +1160,7 @@ async fn probe_ide_via_cdp(port_file: &Path) -> Result<CdpProbeData> {
         active_model,
         is_turn_running,
         quota_groups,
+        quota_fetched_at_ms,
         ui_quota_exhausted,
     })
 }
@@ -1754,28 +1796,33 @@ mod tests {
                     },
                 ],
             }],
+            quota_fetched_at_ms: Some((now + 3) * 1000),
             observed_at: now + 3,
             ..Default::default()
         };
 
-        // First update changes fractions -> returns true and preserves description
+        // First update with newer quota_fetched_at_ms -> returns true and preserves description
         assert!(merge_live_probe_into_account(&mut acc, &probe_1));
         assert_eq!(
             acc.quota.as_ref().unwrap().quota_groups[0].description.as_deref(),
             Some("Gemini 4")
         );
+        assert_eq!(acc.quota.as_ref().unwrap().fetched_at, now + 3);
 
-        // Identical tick 3s later -> returns false (avoids SQLite write churn)
+        // Identical tick 3s later with same quota_fetched_at_ms -> returns false (monotonically ignored)
         let mut probe_same = probe_1.clone();
         probe_same.observed_at = now + 6;
         assert!(!merge_live_probe_into_account(&mut acc, &probe_same));
 
-        // Identical tick >= 60s later -> refreshes fetched_at
+        // Identical values but genuinely newer quota_fetched_at_ms >= 60s later -> refreshes fetched_at
+        probe_same.quota_fetched_at_ms = Some((now + 65) * 1000);
         probe_same.observed_at = now + 65;
         assert!(merge_live_probe_into_account(&mut acc, &probe_same));
+        assert_eq!(acc.quota.as_ref().unwrap().fetched_at, now + 65);
 
-        // Immediate quota drop -> returns true immediately even 3s later
+        // Immediate quota drop with newer timestamp -> returns true immediately even 3s later
         let mut probe_drop = probe_1;
+        probe_drop.quota_fetched_at_ms = Some((now + 68) * 1000);
         probe_drop.observed_at = now + 68;
         probe_drop.quota_groups[0].buckets[0].remaining_fraction = Some(0.75);
         assert!(merge_live_probe_into_account(&mut acc, &probe_drop));
@@ -1783,5 +1830,60 @@ mod tests {
             (acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.75).abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn merge_live_probe_rejects_stale_redux_overwriting_fresher_snapshot() {
+        // 复现 BUG-P1-23：用户点击 5H 后 SQLite 已更新为 30%/57%（fetched_at = now），
+        // 3 秒后 CDP 探针从陈旧 Redux 读回旧 56%/63%（fulfilledTimeStamp = now - 1200 或缺失），
+        // 严禁回滚覆盖为 56% 或伪造 observed_at。
+        let now = 1_800_000_000i64;
+        let mut acc = make_acc("a1", "live@example.com", "PRO", Some("p_ok"), 0.30, 0.57, 72000, now);
+        acc.quota.as_mut().unwrap().fetched_at = now;
+
+        let stale_redux_probe = IdeLiveProbe {
+            ide_running: true,
+            cdp_connected: true,
+            email: Some("live@example.com".into()),
+            quota_groups: vec![LiveQuotaGroup {
+                display_name: "Gemini".into(),
+                key: "gemini".into(),
+                buckets: vec![
+                    LiveQuotaBucket {
+                        bucket_id: "gemini_5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: Some(0.56),
+                        reset_time_ms: Some((now + 72000) * 1000),
+                    },
+                    LiveQuotaBucket {
+                        bucket_id: "gemini_7d".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: Some(0.63),
+                        reset_time_ms: Some((now + 200000) * 1000),
+                    },
+                ],
+            }],
+            quota_fetched_at_ms: Some((now - 1200) * 1000),
+            observed_at: now + 3,
+            ..Default::default()
+        };
+
+        assert!(!merge_live_probe_into_account(&mut acc, &stale_redux_probe));
+        assert!(
+            (acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.30).abs()
+                < 1e-6
+        );
+        assert_eq!(acc.quota.as_ref().unwrap().fetched_at, now);
+
+        // 无时间戳的 Redux 回退快照也严禁覆盖已带时间戳的 30%
+        let mut untimestamped_probe = stale_redux_probe;
+        untimestamped_probe.quota_fetched_at_ms = None;
+        untimestamped_probe.observed_at = now + 90;
+        assert!(!merge_live_probe_into_account(&mut acc, &untimestamped_probe));
+        assert!(
+            (acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.30).abs()
+                < 1e-6
+        );
+        assert_eq!(acc.quota.as_ref().unwrap().fetched_at, now);
     }
 }

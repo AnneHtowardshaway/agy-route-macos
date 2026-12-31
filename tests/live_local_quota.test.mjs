@@ -835,6 +835,140 @@ test('injected native_ui sources contain ZERO proactive quota refresh endpoints 
   assert.equal(uiSrc.includes('__agyPowertoolsNotifyAccountsUpdated'), true);
 });
 
+test('BUG-P1-23 regression: stale or untimestamped Redux ticks NEVER revert fresher passive RPC quota (56->30->56)', async () => {
+  const clientSrc = fs.readFileSync(path.join(repoRoot, 'assets/native_ui/native-client.js'), 'utf8');
+  let busQuotaCb = null;
+  let busReduxCb = null;
+  const tOld = Date.now() - 20 * 60_000;
+  const tFresh = Date.now();
+  // Redux holds STALE 56% / 63% (including an untimestamped userStatus fallback case)
+  let reduxState = {
+    userStatus: {
+      email: 'user@example.com',
+      quotaSummary: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g_5h', windowName: '5h', remainingFraction: 0.56 },
+              { bucketId: 'g_7d', windowName: '7d', remainingFraction: 0.63 },
+            ],
+          },
+        ],
+      },
+    },
+    authState: { state: 'signedIn', context: { authSuccessCount: 1 } },
+    modelQuotaApi: {
+      queries: {
+        all: {
+          status: 'fulfilled',
+          fulfilledTimeStamp: tOld,
+          data: {
+            groups: [
+              {
+                displayName: 'Gemini Models',
+                buckets: [
+                  { bucketId: 'g_5h', windowName: '5h', remainingFraction: 0.56 },
+                  { bucketId: 'g_7d', windowName: '7d', remainingFraction: 0.63 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const mockStore = {
+    getState: () => reduxState,
+    dispatch: () => {},
+    subscribe: () => () => {},
+  };
+  const mockRootEl = {
+    __reactFiber$test: {
+      tag: 10,
+      memoizedProps: { value: { store: mockStore } },
+      return: null,
+      child: null,
+      sibling: null,
+    },
+  };
+  const sandbox = {
+    console,
+    URL,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    fetch: async () => { throw new Error('no fetch'); },
+    location: { origin: 'https://127.0.0.1:43210', href: 'https://127.0.0.1:43210/', pathname: '/' },
+    __AGY_RPC_BUS__: {
+      subscribeQuotaSummary: cb => { busQuotaCb = cb; return () => { busQuotaCb = null; }; },
+      subscribeRedux: cb => { busReduxCb = cb; return () => { busReduxCb = null; }; },
+    },
+    __agyAccounts: {
+      parseQuotaResetMs,
+      classifyQuotaWindow,
+      normalizeQuotaSummaryPayload,
+      extractReduxQuotaSummary,
+    },
+    __agyNativeBindings: { names: {} },
+    document: {
+      cookie: '',
+      title: 'Antigravity',
+      body: { firstElementChild: mockRootEl },
+      getElementById: id => (id === 'root' ? mockRootEl : null),
+      querySelector: () => mockRootEl,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+
+  // Verify extractReduxQuotaSummary NEVER forges Date.now() for untimestamped userStatus fallback
+  const untimestampedExtracted = extractReduxQuotaSummary({ userStatus: reduxState.userStatus });
+  assert.equal(untimestampedExtracted.fetchedAt, 0);
+
+  vm.runInNewContext(clientSrc, sandbox, { filename: 'native-client.js' });
+  const adapter = sandbox.__agyNativeAdapter;
+  const events = [];
+  const unsub = adapter.subscribeQuota(ev => events.push(ev));
+
+  // Initial Redux emits 56%
+  assert.equal(events.length, 1);
+  assert.equal(events[0].response.groups[0].buckets[0].remainingFraction, 0.56);
+
+  // User clicks 5H -> __AGY_RPC_BUS__ pushes fresh 30% / 57% with tFresh
+  busQuotaCb({
+    fetchedAt: tFresh,
+    source: 'rpc',
+    response: {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'g_5h', windowName: '5h', remainingFraction: 0.30 },
+            { bucketId: 'g_7d', windowName: '7d', remainingFraction: 0.57 },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(events.length, 2);
+  assert.equal(events[1].response.groups[0].buckets[0].remainingFraction, 0.30);
+  assert.equal(sandbox.__agyLastPassiveQuota?.fetchedAt, tFresh);
+
+  // Subsequent Redux ticks (still holding stale 56% / 63%, and even untimestamped userStatus) MUST NOT revert!
+  busReduxCb();
+  reduxState = { userStatus: reduxState.userStatus, authState: reduxState.authState };
+  busReduxCb();
+  assert.equal(events.length, 2, 'stale/untimestamped Redux ticks must NEVER overwrite fresh passive 30%');
+  const readAfter = adapter.readCachedLocalQuota();
+  assert.equal(readAfter.response.groups[0].buckets[0].remainingFraction, 0.30);
+
+  unsub();
+  adapter.dispose();
+  assert.equal(sandbox.__agyLastPassiveQuota, undefined);
+});
+
 test('all modified native_ui scripts compile cleanly as valid JS', () => {
   for (const rel of [
     'assets/native_ui/native-bindings.js',

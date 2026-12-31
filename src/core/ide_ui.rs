@@ -2829,7 +2829,31 @@ pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -
     }
 
     if !parsed_groups.is_empty() {
+        let incoming_ts_ms = snapshot
+            .get("fetchedAtMs")
+            .or_else(|| snapshot.get("fetched_at_ms"))
+            .or_else(|| snapshot.get("fetchedAt"))
+            .and_then(|v| v.as_f64())
+            .filter(|&x| x.is_finite());
+        let incoming_ts_secs = incoming_ts_ms.and_then(|ms| {
+            if ms <= 0.0 {
+                Some(0i64)
+            } else if ms > 1e8 && ms < 1e11 {
+                Some(ms.round() as i64)
+            } else {
+                Some((ms / 1000.0).floor() as i64)
+            }
+        });
         let q = acc.quota.get_or_insert_with(QuotaSnapshot::default);
+        let has_existing_timestamped = !q.quota_groups.is_empty() && q.fetched_at > 0;
+        if has_existing_timestamped {
+            if let Some(ts) = incoming_ts_secs {
+                // 单调时间防倒灌：无时间戳（0）或严格早于已有快照的客户端上报一律忽略
+                if ts <= 0 || ts < q.fetched_at {
+                    return changed;
+                }
+            }
+        }
         // 若本次实时上报未携带 description，保留旧快照中同名分组的官方模型描述，防止冲掉 Gemini 4 清单
         for pg in &mut parsed_groups {
             if pg.description.is_none() {
@@ -2844,7 +2868,9 @@ pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -
             }
         }
         q.quota_groups = parsed_groups;
-        q.fetched_at = Utc::now().timestamp();
+        q.fetched_at = incoming_ts_secs
+            .filter(|&ts| ts > 0)
+            .unwrap_or_else(|| Utc::now().timestamp());
         changed = true;
     }
 
@@ -3170,5 +3196,90 @@ mod tests {
             frame_json["params"]["expression"],
             "globalThis.__agyPowertoolsNotifyAccountsUpdated?.();"
         );
+    }
+
+    #[test]
+    fn apply_powertools_sync_active_rejects_stale_fetched_at_overwrite() {
+        let now_secs = 1_800_000_000i64;
+        let mut acc = AccountRecord {
+            id: "a1".into(),
+            email: "sync@example.com".into(),
+            name: Some("Sync".into()),
+            token: OAuthToken::default(),
+            bound_proxy_id: None,
+            browser_profile_dir: None,
+            device_profile: DeviceProfile::generate(),
+            quota: Some(QuotaSnapshot {
+                quota_groups: vec![QuotaGroup {
+                    display_name: "Gemini".into(),
+                    description: None,
+                    buckets: vec![
+                        QuotaBucket {
+                            bucket_id: "g_5h".into(),
+                            window: "5h".into(),
+                            remaining_fraction: 0.30,
+                            reset_time: String::new(),
+                            display_name: None,
+                        },
+                        QuotaBucket {
+                            bucket_id: "g_7d".into(),
+                            window: "weekly".into(),
+                            remaining_fraction: 0.57,
+                            reset_time: String::new(),
+                            display_name: None,
+                        },
+                    ],
+                }],
+                fetched_at: now_secs,
+                ..Default::default()
+            }),
+            disabled: false,
+            disabled_reason: None,
+            created_at: 1,
+            last_used_at: None,
+            notes: String::new(),
+            cli_alias: String::new(),
+            starred: false,
+        };
+
+        // 严格早于现有 fetched_at 的陈旧快照（56%/63%）不得倒灌覆盖 30%/57%
+        let stale_snap = json!({
+            "email": "sync@example.com",
+            "fetchedAtMs": (now_secs - 600) * 1000,
+            "groups": [{
+                "displayName": "Gemini",
+                "buckets": [
+                    { "bucketId": "g_5h", "window": "5h", "remainingFraction": 0.56 },
+                    { "bucketId": "g_7d", "window": "weekly", "remainingFraction": 0.63 }
+                ]
+            }]
+        });
+        assert!(!apply_powertools_sync_active(&mut acc, &stale_snap));
+        assert!((acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.30).abs() < 1e-6);
+
+        // 无时间戳（fetchedAtMs = 0）也不得覆盖已带时间戳快照
+        let untimestamped = json!({
+            "email": "sync@example.com",
+            "fetchedAtMs": 0,
+            "groups": [{
+                "displayName": "Gemini",
+                "buckets": [{ "bucketId": "g_5h", "window": "5h", "remainingFraction": 0.56 }]
+            }]
+        });
+        assert!(!apply_powertools_sync_active(&mut acc, &untimestamped));
+        assert!((acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.30).abs() < 1e-6);
+
+        // 更新的 fetchedAtMs（now_secs + 5）正常写入
+        let fresher = json!({
+            "email": "sync@example.com",
+            "fetchedAtMs": (now_secs + 5) * 1000,
+            "groups": [{
+                "displayName": "Gemini",
+                "buckets": [{ "bucketId": "g_5h", "window": "5h", "remainingFraction": 0.28 }]
+            }]
+        });
+        assert!(apply_powertools_sync_active(&mut acc, &fresher));
+        assert!((acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.28).abs() < 1e-6);
+        assert_eq!(acc.quota.as_ref().unwrap().fetched_at, now_secs + 5);
     }
 }

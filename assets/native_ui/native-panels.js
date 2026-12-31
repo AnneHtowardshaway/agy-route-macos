@@ -1684,7 +1684,7 @@
       // When agy-route holds a fresher snapshot than passive local Antigravity state,
       // preserve agy-route's groups so refreshes performed inside agy-route echo back immediately.
       if(liveSource==='agy-route'&&Array.isArray(acct.groups)&&acct.groups.length)return acct;
-      if(Array.isArray(acct.groups)&&acct.groups.length&&acctSyncedAt>0&&liveFetchedAt>0&&acctSyncedAt>=liveFetchedAt)return acct;
+      if(Array.isArray(acct.groups)&&acct.groups.length&&acctSyncedAt>0&&(liveFetchedAt<=0||acctSyncedAt>=liveFetchedAt))return acct;
       return{...acct,groups:liveGroups};
     };
     const groupQuotaHint=(group,bucket,winMode)=>{

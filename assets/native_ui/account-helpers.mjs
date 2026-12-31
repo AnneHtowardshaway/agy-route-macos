@@ -221,7 +221,7 @@ export function extractReduxQuotaSummary(state) {
       const isAll = key === 'all';
       const candidate = {
         response: { ...normalized, stale: isStale },
-        fetchedAt: ts > 0 ? ts : Date.now(),
+        fetchedAt: ts > 0 ? ts : 0,
         stale: isStale,
         source: `redux:${key}`
       };
@@ -246,7 +246,7 @@ export function extractReduxQuotaSummary(state) {
     if (normalized && normalized.groups.length) {
       return {
         response: normalized,
-        fetchedAt: Date.now(),
+        fetchedAt: 0,
         stale: Boolean(normalized.stale),
         source: src
       };
