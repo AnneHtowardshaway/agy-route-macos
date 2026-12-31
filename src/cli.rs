@@ -4040,16 +4040,18 @@ async fn cmd_daemon(args: &[String]) -> Result<i32> {
     let mut quota_tick = tokio::time::interval(std::time::Duration::from_secs(refresh_mins * 60));
     quota_tick.tick().await;
 
+    #[cfg(unix)]
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
 
     loop {
         let term_fut = async {
+            #[cfg(unix)]
             if let Some(ref mut s) = sigterm {
                 s.recv().await;
-            } else {
-                std::future::pending::<()>().await;
+                return;
             }
+            std::future::pending::<()>().await;
         };
 
         tokio::select! {
