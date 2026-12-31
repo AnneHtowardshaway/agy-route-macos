@@ -1162,6 +1162,7 @@
       if (method === 'beta.aiTest') return 25000;
       if (method === 'beta.aiListModels') return 20000;
       if (['pricing.refresh', 'update.check', 'update.autoCheck', 'update.install'].includes(method)) return 18000;
+      if (method === 'dashboard') return 60000;
       if (method === 'external.workers.send' || method === 'external.workers.list') return 15000;
       if (method === 'beta.predictIntent') return 12000;
       return 10000;
@@ -7251,16 +7252,39 @@
       }
       sidebarMonitor?.sync?.();
       syncBetaAi();
-      const customizations = document.querySelector('a[href="/customizations"]');
-      const navContainer = customizations ? null : document.querySelector('[data-testid="sidebar-navigation-items"]');
+      const navList = document.querySelector('[data-testid="sidebar-navigation-items"]');
+      const customizations = document.querySelector('a[href="/customizations"], [data-testid="plugins-button"]');
+      let mgmtParent = null, mgmtBefore = null, mgmtSource = null, mgmtExtraClass = '';
+      if (navList?.parentElement) {
+        mgmtParent = navList.parentElement;
+        mgmtBefore = navList.nextSibling;
+        mgmtSource = navList;
+        mgmtExtraClass = 'mt-1';
+      } else if (customizations?.parentElement) {
+        let rowEl = customizations;
+        while (rowEl.parentElement && rowEl.parentElement !== document.body) {
+          const p = rowEl.parentElement;
+          const pClass = String(p.className || '');
+          const isFlexRow = /(?:^|\s)(?:inline-)?flex(?:\s|$)/.test(pClass) && !/(?:^|\s)flex-col(?:\s|$)/.test(pClass);
+          if (!isFlexRow) break;
+          rowEl = p;
+        }
+        mgmtParent = rowEl.parentElement;
+        mgmtBefore = rowEl.nextSibling;
+        mgmtSource = customizations;
+      }
       if (!pageInstalled && panels) pageInstalled = adapter.installPage(Boundary?()=>h(Boundary,{page:true},h(panels.Page)):panels.Page);
-      if (customizations && panels) renderRoot('management-nav', customizations.parentElement, customizations.nextSibling, customizations, h(SidebarEntry), 'management', location.pathname);
-      else if (navContainer && panels) renderRoot('management-nav', navContainer, null, navContainer, h(SidebarEntry), 'management', location.pathname);
+      if (mgmtParent && mgmtSource && panels) {
+        renderRoot('management-nav', mgmtParent, mgmtBefore, mgmtSource, h(SidebarEntry), 'management', location.pathname);
+        const mgmtEl = roots.get('management-nav')?.mount;
+        const nextMgmtClass = mgmtExtraClass ? `block w-full ${mgmtExtraClass}` : 'block w-full';
+        if (mgmtEl && mgmtEl.className !== nextMgmtClass) mgmtEl.className = nextMgmtClass;
+      }
       if(!options.enabled)return;
       const mgmtMount = roots.get('management-nav')?.mount;
-      const runningParent = mgmtMount?.parentElement || customizations?.parentElement || navContainer || null;
-      const runningBefore = mgmtMount?.isConnected ? mgmtMount.nextSibling : (customizations?.nextSibling || null);
-      const runningSource = customizations || navContainer || null;
+      const runningParent = mgmtMount?.parentElement || mgmtParent || null;
+      const runningBefore = mgmtMount?.isConnected ? mgmtMount.nextSibling : mgmtBefore;
+      const runningSource = mgmtSource || customizations || navList || null;
       if (sidebarMonitor && options.sidebarRunningGroup && runningParent && runningSource) {
         renderRoot('sidebar-running-group', runningParent, runningBefore, runningSource, h(sidebarMonitor.RunningGroup), 'sidebar-running-group', 'mounted');
       } else {
@@ -7273,7 +7297,7 @@
         renderRoot(settingsBtn, settingsBtn.parentElement, settingsBtn, settingsBtn, h(panels.AccountSwitcher), 'account-switcher', 'mounted');
       }
       const nativeSearchInput = options.sessionSearch
-        ? document.querySelector('input[placeholder="Search for conversations..."], input[data-agy-original-placeholder="Search for conversations..."]')
+        ? document.querySelector('input[placeholder="Search for conversations..."], input[data-agy-original-placeholder="Search for conversations..."], input[placeholder="搜索对话..."], input[placeholder="搜尋對話..."], input[placeholder="搜索对话…"], input[placeholder="搜尋對話…"]')
         : null;
       if (nativeSearchInput) {
         const viewport = nativeSearchInput.closest?.('[data-testid="fast-pick-viewport"]') || null;
@@ -7569,13 +7593,13 @@
         const actions = user.querySelector('[data-testid="user-message-actions"]');
         if (actions) renderRoot(actions, actions, null, user, h(MessageEdit, { user }), 'message-edit', user);
       }
-      const WORKED_RE = /^(?:Worked for\b|用时(?:\s|$)|用時(?:\s|$)|Durée\s*:|作業時間(?:\s|$)|작업 시간(?:\s|$)|Bearbeitungszeit(?:\s|$)|Trabalhou por(?:\s|$)|Tempo de trabalho(?:\s|$)|Tiempo de trabajo(?:\s|$)|Время работы(?:\s|$)|Đã xử lý(?:\s|$)|Çalışma\s*:|ทำงานไป(?:\s|$))/;
+      const WORKED_RE = /^(?:Worked for\b|已工作(?:\s|$)|用时(?:\s|$)|用時(?:\s|$)|Durée\s*:|作業時間(?:\s|$)|작업 시간(?:\s|$)|Bearbeitungszeit(?:\s|$)|Trabalhou por(?:\s|$)|Tempo de trabalho(?:\s|$)|Tiempo de trabajo(?:\s|$)|Время работы(?:\s|$)|Đã xử lý(?:\s|$)|Çalışma\s*:|ทำงานไป(?:\s|$))/;
       const UPDATES_RE = /(?:[\u00b7\u2022\-]\s*)?(\d+)\s+(?:updates?\b|条进度|條進度|étapes?\b|件の更新|개 업데이트|Aktualisierung(?:en)?\b|atualiza\u00e7(?:\u00e3o|\u00f5es)|actualizaci[oó]n(?:es)?\b|обновлени\S*|cập nhật\b|(?:adım|güncelleme)\b|อัปเดต)/i;
       const turnScope = response => {
         let scope = response.closest?.('[data-turn-content]') || null;
         if (!scope) {
           for (let parent = response.parentElement; parent && parent.querySelectorAll?.('[data-testid="agent-response"]').length === 1; parent = parent.parentElement) {
-            if ([...(parent.querySelectorAll?.('button[aria-label="Copy"]') || [])].some(button => !button.closest?.('[data-testid="user-input-step"]')) ||
+            if ([...(parent.querySelectorAll?.('button[aria-label="Copy"],button[aria-label="复制"],button[aria-label="複製"]') || [])].some(button => !button.closest?.('[data-testid="user-input-step"]')) ||
                 parent.querySelector?.('[data-testid="worked-for-collapsible"]')) { scope = parent; break; }
           }
         }
@@ -9301,7 +9325,7 @@
             }).length
           : 0;
         const actualRings = document.querySelectorAll('[data-testid="agy-context-ring-trigger"]').length;
-        const managementExpected=document.querySelector('a[href="/customizations"],[data-testid="sidebar-navigation-items"]');
+        const managementExpected=document.querySelector('a[href="/customizations"],[data-testid="plugins-button"],[data-testid="sidebar-navigation-items"]');
         const healthy=!disposed&&!renderError&&(!expectedRings||actualRings===expectedRings)&&(!managementExpected||!!document.querySelector('[data-testid="agy-management-trigger"]'));
         return {conversationId:state?.conversationId||'',mounted:[...roots.values()].filter(r=>r.kind==='ring'&&r.mount.isConnected).length,healthy,nativeComponents:true,error:renderError||undefined};
       },

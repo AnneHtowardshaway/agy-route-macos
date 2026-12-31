@@ -1667,6 +1667,7 @@
         for(const g of args.groups)if(g?.id&&g.id!=='standalone')totals.set(g.id,Array.isArray(g.items)?g.items.length:0);
         if(!Array.isArray(full))return full;
         if(sidebarProjectLimit===-1)return full.filter(item=>!(item?.type==='show-more'&&totals.has(item.groupId)));
+        const zhUi=/^zh\b/i.test(document?.documentElement?.lang||navigator?.language||'')||Boolean(document?.querySelector?.('[data-testid="plugins-button"]')?.textContent?.includes('插件'));
         const out=[],seen=new Map();
         for(let i=0;i<full.length;i++){
           const item=full[i];
@@ -1678,7 +1679,8 @@
             const nextItem=full[i+1];
             const isLastOfGroup=!nextItem||nextItem.type!=='row'||!nextItem.isIndented||nextItem.groupId!==gid;
             if(isLastOfGroup&&total>sidebarProjectLimit){
-              out.push({type:'show-more',id:`show-more-${gid}`,label:collapsed?`See all (${total})`:'See less',groupId:gid,isIndented:true});
+              const remain=Math.max(0,total-sidebarProjectLimit);
+              out.push({type:'show-more',id:`show-more-${gid}`,label:collapsed?(zhUi?`再显示 ${remain} 项`:`See all (${total})`):(zhUi?'收起':'See less'),groupId:gid,isIndented:true});
             }
             continue;
           }

@@ -4513,7 +4513,9 @@
       const rangeSummaryText=preset==='weeklyQuota'
         ?weeklyLabel
         :preset==='all'
-          ?text('全部时间','All time')
+          ?(Number.isFinite(range.start)&&range.start>0&&range.start<range.end
+            ?`${text('全部时间','All time')} (${new Date(range.start).toLocaleDateString(lang)} - ${new Date(range.end).toLocaleDateString(lang)})`
+            :text('全部时间','All time'))
           :preset==='today'
             ?`${new Date(range.start).toLocaleDateString(lang)} 00:00 - ${text('现在','Now')}`
             :preset==='yesterday'
@@ -8244,7 +8246,7 @@
         if(typeof env.openUpdateSettings==='function')env.openUpdateSettings();
         else env.openManagementTab?.('settings');
       };
-      return h('a',{href:'/powertools','data-testid':'agy-management-trigger','aria-current':location.pathname==='/powertools'?'page':undefined,className:`flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-muted transition-colors duration-150 ${location.pathname==='/powertools'?'bg-sidebar-muted text-foreground font-medium':''}`,onClick:event=>{if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&event.button===0){event.preventDefault();void env.adapter.router().navigate({to:'/powertools'});}}},icon('tune'),h('span',{className:'truncate'},'agy-route'),hasUpdate&&h('span',{role:'button',tabIndex:0,className:'pt-sidebar-update-pill','data-testid':'agy-sidebar-update-badge','data-pt-tip':text(`发现新版本 v${upd.version}，点击前往更新`,`Update v${upd.version} available. Click to open updates.`),onClick:jumpToUpdate,onKeyDown:event=>{if(event.key==='Enter'||event.key===' ')jumpToUpdate(event);}},text('新版','New')));
+      return h('a',{href:'/powertools','data-testid':'agy-management-trigger','aria-current':location.pathname==='/powertools'?'page':undefined,className:`flex w-full items-center justify-start h-8 min-w-0 gap-2 px-2.5 py-1.5 rounded-lg text-foreground hover:bg-sidebar-muted transition-colors duration-150 ${location.pathname==='/powertools'?'bg-sidebar-muted font-medium':''}`,onClick:event=>{if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&event.button===0){event.preventDefault();void env.adapter.router().navigate({to:'/powertools'});}}},icon('tune'),h('span',{className:'truncate'},'agy-route'),hasUpdate&&h('span',{role:'button',tabIndex:0,className:'pt-sidebar-update-pill','data-testid':'agy-sidebar-update-badge','data-pt-tip':text(`发现新版本 v${upd.version}，点击前往更新`,`Update v${upd.version} available. Click to open updates.`),onClick:jumpToUpdate,onKeyDown:event=>{if(event.key==='Enter'||event.key===' ')jumpToUpdate(event);}},text('新版','New')));
     }
     return{Page,Overview,EventTable,Sidebar,AccountSwitcher,QuickPopover,Quotas,Pricing,Settings,Progress,ProgressOrb,resolveProgressOrbMode,OverviewQuota,OverviewExternalWorkers,SubagentWorkspaceView,AuxSubagentTab,DockedSubagentPane,NativeSubagentMarkdown,NativeMarkdownBoundary,Outline,About,dispose(){externalStatusByScope.clear();externalClearStateByScope.clear();externalDetailCache.clear();externalDetailReqSeq.clear();externalClearHistory.length=0;externalStatusListeners.clear();style.remove();}};
   };

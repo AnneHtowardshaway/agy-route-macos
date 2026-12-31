@@ -64,7 +64,7 @@
     const modals=functions.filter(e=>e.source.startsWith('({children:')&&e.source.includes('closeButtonPosition:')&&e.source.includes('scrollToBottomOnOpen:'));
     const uniqueModals=[...new Map(modals.map(e=>[e.callable,e])).values()];
     if(uniqueModals.length===1){bindings.Wz=uniqueModals[0].value;names.Wz=uniqueModals[0].name;}
-    const sidebarBuilders=functions.filter(e=>e.source.includes('onlyShowFirstFewConvos')&&e.source.includes('show-more-')&&e.source.includes('See all ('));
+    const sidebarBuilders=functions.filter(e=>e.source.includes('onlyShowFirstFewConvos')&&e.source.includes('show-more-')&&(e.source.includes('See all (')||e.source.includes('section-standalone')||e.source.includes('main-section-header')));
     const uniqueSidebar=[...new Map(sidebarBuilders.map(e=>[e.callable,e])).values()];
     if(uniqueSidebar.length===1){bindings.sidebarItems=uniqueSidebar[0].value;names.sidebarItems=uniqueSidebar[0].name;}
     const findOptional=(key,test)=>{
