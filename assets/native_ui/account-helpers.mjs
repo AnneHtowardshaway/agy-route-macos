@@ -55,15 +55,213 @@ export function resolveModelQuotaGroup(modelLabel = '', groups = []) {
   return '';
 }
 
+export function parseQuotaResetMs(value) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return value > 1e8 && value < 1e11 ? Math.round(value * 1000) : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num)) return null;
+      return num > 1e8 && num < 1e11 ? Math.round(num * 1000) : num;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  if (value.seconds !== undefined && value.seconds !== null) {
+    const sec = Number(value.seconds);
+    if (!Number.isFinite(sec)) return null;
+    const nanos = Number(value.nanos);
+    return Math.round(sec * 1000) + (Number.isFinite(nanos) ? Math.floor(nanos / 1e6) : 0);
+  }
+  return null;
+}
+
+export function classifyQuotaWindow(bucket = {}) {
+  const direct = String(bucket?.window || bucket?.windowName || '').trim();
+  if (/^(?:week(?:ly)?|7[\s_-]*d(?:ays?)?|seven[\s_-]*days?|每周|周限额|周)$/i.test(direct)) {
+    return 'weekly';
+  }
+  if (/^(?:5[\s_-]*h(?:ours?)?|five[\s_-]*hours?|5\s*小时|五小时)$/i.test(direct)) {
+    return '5h';
+  }
+  const hint = `${bucket?.bucketId || bucket?.id || ''} ${bucket?.displayName || ''} ${bucket?.description || ''}`;
+  if (/week(?:ly)?|7[\s_-]*d(?:ays?)?|seven[\s_-]*days?|每周|周限额/i.test(hint)) {
+    return 'weekly';
+  }
+  if (/5[\s_-]*h(?:ours?)?|five[\s_-]*hours?|5\s*小时|五小时/i.test(hint)) {
+    return '5h';
+  }
+  return '5h';
+}
+
+function readRawBucketFraction(bucket = {}) {
+  if (!bucket || typeof bucket !== 'object') return null;
+  let raw = null;
+  if (bucket.remaining && typeof bucket.remaining === 'object' && bucket.remaining.case === 'remainingFraction' && bucket.remaining.value !== undefined) {
+    raw = bucket.remaining.value;
+  } else if (bucket.remainingFraction !== undefined && bucket.remainingFraction !== null) {
+    raw = bucket.remainingFraction;
+  } else if (bucket.remaining_fraction !== undefined && bucket.remaining_fraction !== null) {
+    raw = bucket.remaining_fraction;
+  } else if (typeof bucket.remainingPercent === 'number' && Number.isFinite(bucket.remainingPercent)) {
+    raw = bucket.remainingPercent / 100;
+  }
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : null;
+}
+
+function inferFlatBucketGroupName(bucket = {}) {
+  const explicit = String(bucket?.groupDisplayName || bucket?.groupName || bucket?.groupKey || bucket?.groupId || '').trim();
+  if (explicit) return explicit;
+  const combined = `${bucket?.bucketId || bucket?.id || ''} ${bucket?.displayName || ''}`;
+  if (/argon/i.test(combined)) return 'Argon';
+  if (/claude|anthropic|gpt|openai|\b3p\b/i.test(combined)) return 'Claude / GPT';
+  if (/gemini/i.test(combined)) return 'Gemini';
+  return 'Quota';
+}
+
+export function normalizeQuotaSummaryPayload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  let base = raw;
+  if (base.quotaSummary && typeof base.quotaSummary === 'object') {
+    base = base.quotaSummary;
+  } else if (base.response && typeof base.response === 'object') {
+    base = base.response.quotaSummary && typeof base.response.quotaSummary === 'object'
+      ? base.response.quotaSummary
+      : base.response;
+  }
+  if (!base || typeof base !== 'object') return null;
+
+  const readFailed = Boolean(base.readFailed);
+  let rawGroups = Array.isArray(base.groups) ? base.groups : null;
+  if ((!rawGroups || !rawGroups.length) && Array.isArray(base.buckets) && base.buckets.length) {
+    const grouped = new Map();
+    for (const b of base.buckets) {
+      if (!b || typeof b !== 'object' || b.disabled === true) continue;
+      const gName = inferFlatBucketGroupName(b);
+      const key = gName.toLowerCase();
+      if (!grouped.has(key)) grouped.set(key, { displayName: gName, buckets: [] });
+      grouped.get(key).buckets.push(b);
+    }
+    rawGroups = [...grouped.values()];
+  }
+  if (!Array.isArray(rawGroups)) return null;
+
+  const groups = [];
+  for (const g of rawGroups) {
+    if (!g || typeof g !== 'object') continue;
+    const displayName = String(g.displayName || g.display_name || g.groupKey || g.groupId || g.name || '').trim();
+    const description = typeof g.description === 'string' && g.description.trim() ? g.description.trim() : '';
+    const byWindow = new Map();
+    for (const b of (Array.isArray(g.buckets) ? g.buckets : [])) {
+      if (!b || typeof b !== 'object' || b.disabled === true) continue;
+      const remainingFraction = readRawBucketFraction(b);
+      if (remainingFraction === null) continue;
+      const window = classifyQuotaWindow(b);
+      const rawResetMs = parseQuotaResetMs(b.resetTime ?? b.resetTimeMs ?? b.reset_time ?? b.reset_time_ms);
+      const resetTimeMs = (remainingFraction >= 1 && b.description === '') ? null : rawResetMs;
+      const label = typeof b.displayName === 'string' && b.displayName.trim() ? b.displayName.trim() : '';
+      const entry = {
+        bucketId: String(b.bucketId || b.bucket_id || b.id || window),
+        window,
+        remainingFraction,
+        resetTimeMs,
+        ...(label ? { displayName: label } : {})
+      };
+      const prev = byWindow.get(window);
+      if (!prev) {
+        byWindow.set(window, entry);
+      } else {
+        const prevLabeled = Boolean(prev.displayName);
+        const curLabeled = Boolean(entry.displayName);
+        if ((curLabeled && !prevLabeled) || (curLabeled === prevLabeled && entry.remainingFraction < prev.remainingFraction)) {
+          byWindow.set(window, entry);
+        }
+      }
+    }
+    const buckets = [byWindow.get('5h'), byWindow.get('weekly')].filter(Boolean);
+    if (!buckets.length) continue;
+    groups.push({
+      displayName: displayName || 'Quota',
+      ...(description ? { description } : {}),
+      buckets
+    });
+  }
+
+  return {
+    groups,
+    readFailed,
+    stale: readFailed,
+    ...(base.modelAvailabilities !== undefined ? { modelAvailabilities: base.modelAvailabilities } : {}),
+    ...(base.bankedResets !== undefined ? { bankedResets: base.bankedResets } : {})
+  };
+}
+
+export function extractReduxQuotaSummary(state) {
+  if (!state || typeof state !== 'object') return null;
+  const queries = state.modelQuotaApi?.queries;
+  if (queries && typeof queries === 'object') {
+    const entries = Object.entries(queries).filter(([key, q]) => (
+      !/^scope:/i.test(key) && q && typeof q === 'object' && q.data && typeof q.data === 'object'
+    ));
+    let bestFresh = null;
+    let bestStale = null;
+    for (const [key, q] of entries) {
+      const normalized = normalizeQuotaSummaryPayload(q.data);
+      if (!normalized || !normalized.groups.length) continue;
+      const ts = Number(q.fulfilledTimeStamp) || 0;
+      const isRejected = q.status === 'rejected';
+      const isStale = isRejected || normalized.readFailed;
+      const isAll = key === 'all';
+      const candidate = {
+        response: { ...normalized, stale: isStale },
+        fetchedAt: ts > 0 ? ts : Date.now(),
+        stale: isStale,
+        source: `redux:${key}`
+      };
+      if (!isStale) {
+        if (!bestFresh || (isAll && bestFresh.source !== 'redux:all') || (isAll === (bestFresh.source === 'redux:all') && ts > bestFresh.fetchedAt)) {
+          bestFresh = candidate;
+        }
+      } else if (!bestStale || ts > bestStale.fetchedAt) {
+        bestStale = candidate;
+      }
+    }
+    if (bestFresh) return bestFresh;
+    if (bestStale) return bestStale;
+  }
+
+  for (const [src, raw] of [
+    ['redux:userStatus', state.userStatus?.quotaSummary],
+    ['redux:quota', state.quota],
+    ['redux:userQuota', state.userQuota]
+  ]) {
+    const normalized = normalizeQuotaSummaryPayload(raw);
+    if (normalized && normalized.groups.length) {
+      return {
+        response: normalized,
+        fetchedAt: Date.now(),
+        stale: Boolean(normalized.stale),
+        source: src
+      };
+    }
+  }
+  return null;
+}
+
 export function accountBucketStatus(bucket = {}, now = Date.now(), opts = {}) {
   const isActive = Boolean(opts?.isActive);
   const syncedAtMs = Number.isFinite(opts?.syncedAtMs) ? opts.syncedAtMs : null;
-  const rawFraction = typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)
-    ? Math.max(0, Math.min(1, bucket.remainingFraction))
-    : null;
-  const rawResetMs = Number.isFinite(bucket.resetTimeMs) ? bucket.resetTimeMs : null;
+  const rawFraction = readRawBucketFraction(bucket);
+  const rawResetMs = parseQuotaResetMs(bucket.resetTimeMs ?? bucket.resetTime ?? bucket.reset_time_ms ?? bucket.reset_time);
   const resetTimeMs = (rawFraction != null && rawFraction >= 1 && bucket.description === '') ? null : rawResetMs;
-  const window = bucket.window === 'weekly' || /weekly/i.test(bucket.bucketId || '') ? 'weekly' : '5h';
+  const window = classifyQuotaWindow(bucket);
   const snapshotAfterReset = syncedAtMs != null && resetTimeMs != null && syncedAtMs >= resetTimeMs;
   const isReset = Boolean(
     !isActive &&
@@ -195,6 +393,39 @@ export function formatCompactCountdown(resetTimeMs, now = Date.now()) {
   const days = Math.floor(totalMin / 1440);
   const hours = Math.floor((totalMin % 1440) / 60);
   const mins = totalMin % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}
+
+export function formatInlineQuotaReset(
+  resetTimeMs,
+  now = Date.now(),
+  language = 'zh-CN',
+  { compact = false, isReset = false, showResetWhenPast = false } = {}
+) {
+  const lang = String(language || 'zh-CN');
+  const isZh = lang.startsWith('zh-');
+  const isTw = lang === 'zh-TW';
+  if (isReset) return isZh ? '已重置' : 'Reset';
+  if (!Number.isFinite(resetTimeMs)) return '';
+  const diffMs = resetTimeMs - now;
+  if (diffMs <= 0) return showResetWhenPast ? (isZh ? '已重置' : 'Reset') : '';
+  const totalMin = Math.max(1, Math.ceil(diffMs / 60000));
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (isZh) {
+    const hUnit = compact ? (isTw ? '時' : '时') : (isTw ? '小時' : '小时');
+    if (days > 0) return hours > 0 ? `${days}天${hours}${hUnit}` : `${days}天`;
+    if (hours > 0) return mins > 0 ? `${hours}${hUnit}${mins}分` : `${hours}${hUnit}`;
+    return `${mins}分`;
+  }
+  if (compact) {
+    if (days > 0) return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+    if (hours > 0) return mins > 0 ? `${hours}h${mins}m` : `${hours}h`;
+    return `${mins}m`;
+  }
   if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
   if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
   return `${mins}m`;

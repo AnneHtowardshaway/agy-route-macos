@@ -29,7 +29,36 @@
     return providers(element).reduce((tree, p) => B.createElement(p.type, { value: p.value }, tree), child);
   }
   const pageSource = () => document.querySelector('[aria-label="Message input"],[data-agy-original-aria-label="Message input"]') || document.querySelector('a[href="/customizations"]') || document.querySelector('#root')?.firstElementChild || document.body?.firstElementChild;
-  const store = () => providers(pageSource()).map(p=>p.value?.store).find(s=>s?.getState&&s?.dispatch);
+  const store = () => {
+    const src = pageSource();
+    for (const p of providers(src)) {
+      const candidate = p.value?.store || p.store;
+      if (candidate?.getState && candidate?.dispatch) return candidate;
+    }
+    let node = fiber(src);
+    for (let steps = 0; node && steps < 260; steps++, node = node.return) {
+      const mp = node.memoizedProps;
+      const candidate = mp?.value?.store || mp?.store;
+      if (candidate?.getState && candidate?.dispatch) return candidate;
+    }
+    const rootEl = document.getElementById?.('root') || document.body;
+    const rootKey = rootEl && Object.keys(rootEl).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+    if (rootKey && rootEl[rootKey]) {
+      const queue = [rootEl[rootKey]];
+      const visited = new Set();
+      while (queue.length && visited.size < 400) {
+        const cur = queue.shift();
+        if (!cur || visited.has(cur)) continue;
+        visited.add(cur);
+        const mp = cur.memoizedProps;
+        const candidate = mp?.value?.store || mp?.store;
+        if (candidate?.getState && candidate?.dispatch) return candidate;
+        if (cur.child) queue.push(cur.child);
+        if (cur.sibling) queue.push(cur.sibling);
+      }
+    }
+    return null;
+  };
   const router = () => providers(pageSource()).map(p=>p.value).find(v=>typeof v?.navigate==='function'&&typeof v?.buildRouteTree==='function');
   const overview = () => providers(pageSource()).map(p=>p.value).find(v=>v?.cascadeId&&typeof v.togglePanel==='function'&&typeof v.setOverlayOpen==='function');
   const authService = () => providers(pageSource()).find(p=>p.value?.core?.authService)?.value?.core?.authService || null;
@@ -39,22 +68,210 @@
       || list.find(p => typeof p.value?.cloudCodeService?.retrieveUserQuotaSummary === 'function')?.value?.cloudCodeService
       || null;
   };
-  async function retrieveUserQuotaSummary(opts = {}) {
-    const forceRefresh = Boolean(opts?.forceRefresh);
-    let legacySvc = null;
-    try { legacySvc = service(); } catch {}
-    if (typeof legacySvc?.retrieveUserQuotaSummary === 'function') {
-      return legacySvc.retrieveUserQuotaSummary(forceRefresh ? { forceRefresh: true } : {});
+  const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  const isLoopbackUrl = rawUrl => {
+    try {
+      const parsed = new URL(String(rawUrl || ''), globalThis.location?.href || 'http://127.0.0.1');
+      return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
     }
-    const ccs = cloudCodeService();
-    if (typeof ccs?.retrieveUserQuotaSummary === 'function') {
-      return ccs.retrieveUserQuotaSummary(forceRefresh);
+  };
+  const normalizeQuotaReply = (raw, source = 'local') => {
+    const helper = globalThis.__agyAccounts?.normalizeQuotaSummaryPayload;
+    const normalized = typeof helper === 'function'
+      ? helper(raw)
+      : (() => {
+          const base = raw?.quotaSummary || raw?.response?.quotaSummary || raw?.response || raw;
+          if (!base || !Array.isArray(base.groups)) return null;
+          return { groups: base.groups, readFailed: Boolean(base.readFailed), stale: Boolean(base.readFailed) };
+        })();
+    if (!normalized || !Array.isArray(normalized.groups) || !normalized.groups.length) return null;
+    return {
+      response: normalized,
+      source,
+      fetchedAt: Date.now(),
+      stale: Boolean(normalized.stale)
+    };
+  };
+  let lastPassiveQuota = null;
+  const rememberPassiveQuota = parsed => {
+    if (!parsed?.response?.groups?.length) return parsed;
+    if (!lastPassiveQuota || (parsed.fetchedAt || 0) >= (lastPassiveQuota.fetchedAt || 0)) {
+      lastPassiveQuota = parsed;
     }
-    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;
-    if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
-      return { response: mqData };
+    return parsed;
+  };
+  const quotaListeners = new Set();
+  const quotaSubCleanups = new Set();
+  const emitQuotaEvent = payload => {
+    for (const listener of [...quotaListeners]) {
+      try { listener(payload); } catch {}
     }
-    throw new Error('Antigravity quota service is unavailable');
+  };
+  let origLoopbackFetch = null;
+  let wrappedLoopbackFetch = null;
+  // Strictly passive observation of Antigravity's OWN loopback responses (never issues fetch/RPC requests).
+  const ensureLoopbackFetchTap = () => {
+    if (disposed || globalThis.__AGY_RPC_BUS__ || wrappedLoopbackFetch || typeof globalThis.fetch !== 'function') return;
+    const baseFetch = globalThis.fetch;
+    origLoopbackFetch = baseFetch;
+    wrappedLoopbackFetch = function agyRoutePassiveLoopbackFetchTap(input) {
+      let urlStr = '';
+      try {
+        urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : String(input?.url || ''));
+      } catch {}
+      const loopback = Boolean(urlStr && isLoopbackUrl(urlStr));
+      const resultPromise = baseFetch.apply(this, arguments);
+      if (loopback && /\/(?:RetrieveUserQuotaSummary|ClaimBankedQuotaReset)(?:$|[/?#])/i.test(urlStr)) {
+        Promise.resolve(resultPromise).then(res => {
+          if (disposed || !res || !res.ok || typeof res.clone !== 'function') return;
+          return res.clone().json().then(body => {
+            if (disposed) return;
+            const parsed = normalizeQuotaReply(body, 'fetch-tap');
+            if (parsed) {
+              rememberPassiveQuota(parsed);
+              emitQuotaEvent({ kind: 'quota', ...parsed });
+            }
+          }).catch(() => {});
+        }).catch(() => {});
+      }
+      return resultPromise;
+    };
+    try { globalThis.fetch = wrappedLoopbackFetch; } catch { wrappedLoopbackFetch = null; origLoopbackFetch = null; }
+  };
+  const restoreLoopbackFetchTap = () => {
+    if (wrappedLoopbackFetch && globalThis.fetch === wrappedLoopbackFetch && origLoopbackFetch) {
+      try { globalThis.fetch = origLoopbackFetch; } catch {}
+    }
+    wrappedLoopbackFetch = null;
+    origLoopbackFetch = null;
+  };
+  // Pure read-only local inspection of Redux modelQuotaApi cache & passively observed local responses.
+  function readCachedLocalQuota() {
+    let fromRedux = null;
+    try {
+      const st = store()?.getState?.();
+      if (st) {
+        if (typeof globalThis.__agyAccounts?.extractReduxQuotaSummary === 'function') {
+          fromRedux = globalThis.__agyAccounts.extractReduxQuotaSummary(st);
+        } else {
+          const mqData = st?.modelQuotaApi?.queries?.all?.data;
+          fromRedux = normalizeQuotaReply(mqData, 'redux:all');
+        }
+      }
+    } catch {}
+    if (fromRedux && lastPassiveQuota) {
+      return (lastPassiveQuota.fetchedAt || 0) > (fromRedux.fetchedAt || 0) ? lastPassiveQuota : fromRedux;
+    }
+    return fromRedux || lastPassiveQuota || null;
+  }
+  // Strictly passive read-only: NEVER sends network, ConnectRPC, or active host RPC requests.
+  async function retrieveUserQuotaSummary() {
+    return readCachedLocalQuota();
+  }
+  function subscribeQuota(listener) {
+    if (typeof listener !== 'function') return () => {};
+    quotaListeners.add(listener);
+    const cleanups = [];
+    let lastQuotaSig = '';
+    let lastAuthKey = '';
+    const quotaSigOf = payload => {
+      const groups = payload?.response?.groups;
+      if (!Array.isArray(groups) || !groups.length) return '';
+      return groups.map(g => `${g.displayName || ''}:${(g.buckets || []).map(b => `${b.window}:${b.remainingFraction ?? ''}:${b.resetTimeMs ?? ''}`).join(',')}`).join('|');
+    };
+    const inspectRedux = () => {
+      if (disposed) return;
+      let st = null;
+      try { st = store()?.getState?.(); } catch {}
+      if (!st) return;
+      const authState = st.authState || {};
+      const authStatus = String(authState.state || authState.value || authState.snapshot?.value || '').trim();
+      const authCount = authState.context?.authSuccessCount ?? authState.authSuccessCount ?? '';
+      const userEmail = String(st.userStatus?.email || '').trim().toLowerCase();
+      const authKey = `${authStatus}|${authCount}|${userEmail}`;
+      if (lastAuthKey && authKey !== lastAuthKey) {
+        const signedOut = /signedOut|loggedOut|unauthenticated/i.test(authStatus);
+        const prevParts = lastAuthKey.split('|');
+        if (signedOut || prevParts[1] !== String(authCount) || (prevParts[2] && userEmail && prevParts[2] !== userEmail)) {
+          lastQuotaSig = '';
+          lastPassiveQuota = null;
+          try { listener({ kind: 'auth-reset', signedOut, email: userEmail }); } catch {}
+        }
+      }
+      lastAuthKey = authKey;
+      const cached = readCachedLocalQuota();
+      if (!cached) return;
+      const sig = `${cached.fetchedAt || 0}|${quotaSigOf(cached)}`;
+      if (sig && sig !== lastQuotaSig) {
+        lastQuotaSig = sig;
+        try { listener({ kind: 'quota', ...cached }); } catch {}
+      }
+    };
+    let unsubStore = null;
+    let storeRetryTimer = null;
+    let storeRetryCount = 0;
+    let unsubscribed = false;
+    const clearStoreRetry = () => {
+      if (storeRetryTimer) { clearTimeout(storeRetryTimer); storeRetryTimer = null; }
+    };
+    const tryAttachStore = () => {
+      if (disposed || unsubscribed || unsubStore) return true;
+      const fn = subscribeStore(inspectRedux);
+      if (typeof fn === 'function') {
+        unsubStore = fn;
+        cleanups.push(fn);
+        inspectRedux();
+        return true;
+      }
+      return false;
+    };
+    const scheduleStoreRetry = () => {
+      if (disposed || unsubscribed || unsubStore || storeRetryCount >= 12) return;
+      storeRetryCount += 1;
+      const delayMs = Math.min(2000, storeRetryCount * 250);
+      storeRetryTimer = setTimeout(() => {
+        storeRetryTimer = null;
+        if (!tryAttachStore()) scheduleStoreRetry();
+      }, delayMs);
+    };
+    if (!tryAttachStore()) scheduleStoreRetry();
+    const bus = globalThis.__AGY_RPC_BUS__;
+    if (bus && typeof bus.subscribeQuotaSummary === 'function') {
+      try {
+        const unsubBus = bus.subscribeQuotaSummary(raw => {
+          if (disposed) return;
+          const parsed = normalizeQuotaReply(raw, 'rpc-bus');
+          if (!parsed) return;
+          rememberPassiveQuota(parsed);
+          const sig = `${parsed.fetchedAt || 0}|${quotaSigOf(parsed)}`;
+          if (sig !== lastQuotaSig) {
+            lastQuotaSig = sig;
+            try { listener({ kind: 'quota', ...parsed }); } catch {}
+          }
+        });
+        if (typeof unsubBus === 'function') cleanups.push(unsubBus);
+      } catch {}
+      if (typeof bus.subscribeRedux === 'function') {
+        try {
+          const unsubBusRedux = bus.subscribeRedux(() => { inspectRedux(); });
+          if (typeof unsubBusRedux === 'function') cleanups.push(unsubBusRedux);
+        } catch {}
+      }
+    } else {
+      ensureLoopbackFetchTap();
+    }
+    const teardown = () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      clearStoreRetry();
+      quotaListeners.delete(listener);
+      quotaSubCleanups.delete(teardown);
+      for (const fn of cleanups) { try { fn(); } catch {} }
+    };
+    quotaSubCleanups.add(teardown);
+    return teardown;
   }
   const projectService = () => providers(pageSource()).find(p=>p.value?.core?.projectManagementService)?.value?.core?.projectManagementService || null;
   const storageService = () => providers(pageSource()).find(p=>p.value?.core?.storageService)?.value?.core?.storageService || null;
@@ -1993,7 +2210,7 @@
       label:suspended.label,cancelLabel:suspended.cancelLabel
     });
   }
-  globalThis.__agyNativeAdapter = { version,bundleHash,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, service, authService, cloudCodeService, retrieveUserQuotaSummary, projectService, pinProjectsInSidebar, createProjectsFromDroppedEntries, loginSession, onLoginSessionChange, cancelAccountLogin, startAccountLogin, reconnectSshWindow, wrap, store, subscribeStore, router, overview, capabilities, isAutoCommitConversation, executionState, runningConversationIds, runningConversations, unreadCount, unreadConversations, conversationSummary, conversationDirectory, subagents, openSubagent, focusSideQuestion, composerCascadeId, fileTreeEntry, findComposer, composerAttachments, composerSupportsTextAttach, canAttachMention, attachFilesToComposer, attachFileToComposer, setEnabled, setContextLimit, setStageUpdates, setEfficientIO, setSidebarProjectLimit, installPage, fork, forkViaSideQuestion, forkPoint, nextBranchTitle, renameForkedConversation, renameConversation, setConversationUnread, setConversationPinned, setConversationArchived, stopConversation, deleteConversation, userMessage, extractFinalResponseFromSteps, finalResponseText, navigateTurn, replaceText, editAndResend,
-    dispose(){disposed=true;liveActivityByConv.clear();optimisticTitles.clear();optimisticUnread.clear();trackedSideQuestions.clear();storeListeners.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)writeNativeHook(hookNames.resolve,originalResolve);if(originalSegmentRender&&readNativeHook(hookNames.segment)===stageSegmentRender)writeNativeHook(hookNames.segment,originalSegmentRender);if(originalSidebarItems&&hookNames.sidebarItems&&readNativeHook(hookNames.sidebarItems)===wrappedSidebarItems){writeNativeHook(hookNames.sidebarItems,originalSidebarItems);refreshSidebarList();}} };
+  globalThis.__agyNativeAdapter = { version,bundleHash,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, service, authService, cloudCodeService, retrieveUserQuotaSummary, readCachedLocalQuota, subscribeQuota, projectService, pinProjectsInSidebar, createProjectsFromDroppedEntries, loginSession, onLoginSessionChange, cancelAccountLogin, startAccountLogin, reconnectSshWindow, wrap, store, subscribeStore, router, overview, capabilities, isAutoCommitConversation, executionState, runningConversationIds, runningConversations, unreadCount, unreadConversations, conversationSummary, conversationDirectory, subagents, openSubagent, focusSideQuestion, composerCascadeId, fileTreeEntry, findComposer, composerAttachments, composerSupportsTextAttach, canAttachMention, attachFilesToComposer, attachFileToComposer, setEnabled, setContextLimit, setStageUpdates, setEfficientIO, setSidebarProjectLimit, installPage, fork, forkViaSideQuestion, forkPoint, nextBranchTitle, renameForkedConversation, renameConversation, setConversationUnread, setConversationPinned, setConversationArchived, stopConversation, deleteConversation, userMessage, extractFinalResponseFromSteps, finalResponseText, navigateTurn, replaceText, editAndResend,
+    dispose(){disposed=true;for(const fn of [...quotaSubCleanups]){try{fn();}catch{}}quotaSubCleanups.clear();restoreLoopbackFetchTap();quotaListeners.clear();liveActivityByConv.clear();optimisticTitles.clear();optimisticUnread.clear();trackedSideQuestions.clear();storeListeners.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)writeNativeHook(hookNames.resolve,originalResolve);if(originalSegmentRender&&readNativeHook(hookNames.segment)===stageSegmentRender)writeNativeHook(hookNames.segment,originalSegmentRender);if(originalSidebarItems&&hookNames.sidebarItems&&readNativeHook(hookNames.sidebarItems)===wrappedSidebarItems){writeNativeHook(hookNames.sidebarItems,originalSidebarItems);refreshSidebarList();}} };
   try { if (pageSource()) installRequestOverrides(); } catch {}
 })();

@@ -88,6 +88,15 @@ impl PowertoolsHostHandle {
             c.eval_fire_and_forget(&expr, None).await;
         }
     }
+
+    /// 通知所有已注入的 Antigravity 页面：`agy-route` 账号/配额已更新，立即经本地 `accounts.list` 回显（零外网、零主动刷新）。
+    pub async fn broadcast_accounts_updated(&self) {
+        let clients: Vec<CdpClient> = self.active_targets.lock().await.values().cloned().collect();
+        for c in clients {
+            c.eval_fire_and_forget("globalThis.__agyPowertoolsNotifyAccountsUpdated?.();", None)
+                .await;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1252,12 +1261,18 @@ async fn handle_rpc_request(
         "accounts.list" => Ok(accounts_snapshot_json(cb).await),
         "accounts.syncActive" => {
             let snap = req.get("snapshot").unwrap_or(req);
-            let email = snap
+            let mut email = snap
                 .get("email")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
+            if email.is_empty() {
+                let (detected, _) = detect_active_system_state(&app_settings);
+                if let Some(em) = detected {
+                    email = em;
+                }
+            }
             let mut confirmed = String::new();
             if !email.is_empty() {
                 if let Ok(Some(mut acc)) = cb.store.find_account_by_email(&email) {
@@ -1406,7 +1421,11 @@ async fn handle_rpc_request(
             }
             Ok(accounts_snapshot_json(cb).await)
         }
-        "accounts.refreshCredentials" | "accounts.refreshLocalQuotas" => {
+        "accounts.refreshLocalQuotas" => {
+            // 严禁从 Antigravity 注入层主动触发云端刷新：仅返回 agy-route 本地最新账号/配额快照供回显
+            Ok(accounts_snapshot_json(cb).await)
+        }
+        "accounts.refreshCredentials" => {
             let req_account_id = req
                 .get("accountId")
                 .and_then(|v| v.as_str())
@@ -2466,6 +2485,107 @@ pub fn build_powertools_accounts_payload(
     })
 }
 
+fn parse_value_reset_time_ms(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => {
+            let raw = n.as_f64()?;
+            if !raw.is_finite() {
+                return None;
+            }
+            let ms = if raw > 1e8 && raw < 1e11 {
+                (raw * 1000.0).round() as i64
+            } else {
+                raw.round() as i64
+            };
+            Some(ms)
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Ok(raw) = trimmed.parse::<f64>()
+                && raw.is_finite()
+            {
+                let ms = if raw > 1e8 && raw < 1e11 {
+                    (raw * 1000.0).round() as i64
+                } else {
+                    raw.round() as i64
+                };
+                return Some(ms);
+            }
+            DateTime::parse_from_rfc3339(trimmed)
+                .ok()
+                .map(|dt| dt.timestamp_millis())
+        }
+        Value::Object(map) => {
+            let sec_val = map.get("seconds")?;
+            let secs = sec_val
+                .as_f64()
+                .or_else(|| sec_val.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
+            if !secs.is_finite() {
+                return None;
+            }
+            let nanos = map
+                .get("nanos")
+                .and_then(|nv| nv.as_f64().or_else(|| nv.as_str().and_then(|s| s.trim().parse::<f64>().ok())))
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0);
+            Some((secs * 1000.0).round() as i64 + (nanos / 1_000_000.0).floor() as i64)
+        }
+        _ => None,
+    }
+}
+
+fn classify_powertools_bucket_window(b: &Value) -> String {
+    let direct = b
+        .get("window")
+        .or_else(|| b.get("windowName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        direct.as_str(),
+        "weekly" | "week" | "7d" | "7days" | "7_days" | "seven_days" | "seven-days" | "每周" | "周限额" | "周"
+    ) || direct.contains("weekly")
+        || direct.contains("7d")
+    {
+        return "weekly".into();
+    }
+    if matches!(
+        direct.as_str(),
+        "5h" | "5hours" | "5_hours" | "five_hours" | "five-hours" | "5小时" | "五小时"
+    ) {
+        return "5h".into();
+    }
+    let hint = format!(
+        "{} {} {}",
+        b.get("bucketId")
+            .or_else(|| b.get("bucket_id"))
+            .or_else(|| b.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        b.get("displayName")
+            .or_else(|| b.get("display_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        b.get("description").and_then(|v| v.as_str()).unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    if hint.contains("weekly")
+        || hint.contains("week")
+        || hint.contains("7d")
+        || hint.contains("seven_days")
+        || hint.contains("每周")
+        || hint.contains("周限额")
+    {
+        "weekly".into()
+    } else {
+        "5h".into()
+    }
+}
+
 /// 将页面采集到的当前账号实时配额与资料合并写入 `AccountRecord`（零外网请求）。
 pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -> bool {
     let mut changed = false;
@@ -2482,53 +2602,99 @@ pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -
     }
 
     let mut parsed_groups: Vec<QuotaGroup> = Vec::new();
-    if let Some(arr) = snapshot.get("groups").and_then(|v| v.as_array()) {
+    let raw_groups_arr = snapshot
+        .get("groups")
+        .or_else(|| snapshot.get("response").and_then(|r| r.get("groups")))
+        .and_then(|v| v.as_array());
+    if let Some(arr) = raw_groups_arr {
         for g in arr {
             let display_name = g
                 .get("displayName")
                 .or_else(|| g.get("display_name"))
+                .or_else(|| g.get("groupKey"))
+                .or_else(|| g.get("groupId"))
+                .or_else(|| g.get("name"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let mut buckets = Vec::new();
+            let mut by_window: HashMap<String, QuotaBucket> = HashMap::new();
             if let Some(bs) = g.get("buckets").and_then(|v| v.as_array()) {
                 for b in bs {
-                    let Some(frac) = b
-                        .get("remainingFraction")
-                        .or_else(|| b.get("remaining_fraction"))
-                        .and_then(|v| v.as_f64())
-                    else {
+                    if b.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+                        continue;
+                    }
+                    let frac = b
+                        .get("remaining")
+                        .and_then(|r| {
+                            if r.get("case").and_then(|c| c.as_str()) == Some("remainingFraction") {
+                                r.get("value").and_then(|v| v.as_f64())
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| {
+                            b.get("remainingFraction")
+                                .or_else(|| b.get("remaining_fraction"))
+                                .and_then(|v| v.as_f64())
+                        });
+                    let Some(frac) = frac.filter(|f| f.is_finite()) else {
                         continue;
                     };
-                    let window = b
-                        .get("window")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("5h")
-                        .to_string();
+                    let window = classify_powertools_bucket_window(b);
                     let bucket_id = b
                         .get("bucketId")
                         .or_else(|| b.get("bucket_id"))
+                        .or_else(|| b.get("id"))
                         .and_then(|v| v.as_str())
                         .unwrap_or(&window)
                         .to_string();
                     let reset_time = b
                         .get("resetTimeMs")
-                        .and_then(|v| v.as_i64())
+                        .or_else(|| b.get("reset_time_ms"))
+                        .or_else(|| b.get("resetTime"))
+                        .or_else(|| b.get("reset_time"))
+                        .and_then(parse_value_reset_time_ms)
                         .and_then(DateTime::from_timestamp_millis)
                         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true))
                         .unwrap_or_default();
-                    buckets.push(QuotaBucket {
+                    let label = b
+                        .get("displayName")
+                        .or_else(|| b.get("display_name"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    let candidate = QuotaBucket {
                         bucket_id,
-                        window,
+                        window: window.clone(),
                         remaining_fraction: frac.clamp(0.0, 1.0),
                         reset_time,
-                        display_name: b
-                            .get("displayName")
-                            .and_then(|v| v.as_str())
-                            .map(ToOwned::to_owned),
-                    });
+                        display_name: label,
+                    };
+                    match by_window.get(&window) {
+                        None => {
+                            by_window.insert(window, candidate);
+                        }
+                        Some(prev) => {
+                            let prev_labeled = prev.display_name.is_some();
+                            let cur_labeled = candidate.display_name.is_some();
+                            if (cur_labeled && !prev_labeled)
+                                || (cur_labeled == prev_labeled
+                                    && candidate.remaining_fraction < prev.remaining_fraction)
+                            {
+                                by_window.insert(window, candidate);
+                            }
+                        }
+                    }
                 }
+            }
+            let mut buckets = Vec::new();
+            if let Some(b5) = by_window.remove("5h") {
+                buckets.push(b5);
+            }
+            if let Some(bw) = by_window.remove("weekly") {
+                buckets.push(bw);
             }
             if !buckets.is_empty() {
                 let description = g
@@ -2538,7 +2704,11 @@ pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
                 parsed_groups.push(QuotaGroup {
-                    display_name,
+                    display_name: if display_name.is_empty() {
+                        "Quota".into()
+                    } else {
+                        display_name
+                    },
                     description,
                     buckets,
                 });
@@ -2721,5 +2891,170 @@ mod tests {
             }
         });
         assert_eq!(check_injection_probe_state(&compat_probe_ok).unwrap(), false);
+    }
+
+    #[test]
+    fn apply_powertools_sync_active_parses_connect_rpc_iso_and_dedups_buckets() {
+        let mut acc = AccountRecord {
+            id: "a-live".into(),
+            email: "live@example.com".into(),
+            name: None,
+            token: OAuthToken::default(),
+            bound_proxy_id: None,
+            browser_profile_dir: None,
+            device_profile: DeviceProfile::generate(),
+            quota: Some(QuotaSnapshot {
+                quota_groups: vec![QuotaGroup {
+                    display_name: "Gemini Models".into(),
+                    description: Some("Gemini 4 Neon, Gemini 4 Carbon".into()),
+                    buckets: vec![],
+                }],
+                ..Default::default()
+            }),
+            disabled: false,
+            disabled_reason: None,
+            created_at: 1,
+            last_used_at: None,
+            notes: String::new(),
+            cli_alias: String::new(),
+            starred: false,
+        };
+
+        let snapshot = json!({
+            "email": "live@example.com",
+            "name": "Live User",
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {
+                            "bucketId": "gemini_5h_unlabeled",
+                            "windowName": "five_hours",
+                            "remaining": { "case": "remainingFraction", "value": 0.99 },
+                            "resetTime": "2026-12-31T17:38:00Z"
+                        },
+                        {
+                            "bucketId": "gemini_5h",
+                            "displayName": "5 小时限额",
+                            "windowName": "5h",
+                            "remainingFraction": 0.79,
+                            "resetTime": "2026-12-31T17:38:00Z"
+                        },
+                        {
+                            "bucketId": "gemini_7d",
+                            "displayName": "每周限额",
+                            "windowName": "7d",
+                            "remainingFraction": 0.18,
+                            "resetTime": { "seconds": 1798791120, "nanos": 0 }
+                        }
+                    ]
+                },
+                {
+                    "groupKey": "Claude and GPT models",
+                    "buckets": [
+                        {
+                            "id": "3p_weekly",
+                            "window": "weekly",
+                            "remainingFraction": 0.50,
+                            "resetTime": "2027-01-01T09:49:00Z"
+                        },
+                        {
+                            "id": "3p_5h",
+                            "remainingFraction": 1.0
+                        }
+                    ]
+                }
+            ]
+        });
+
+        assert!(apply_powertools_sync_active(&mut acc, &snapshot));
+        assert_eq!(acc.name.as_deref(), Some("Live User"));
+        let q = acc.quota.as_ref().unwrap();
+        assert_eq!(q.quota_groups.len(), 2);
+
+        let gem = &q.quota_groups[0];
+        assert_eq!(gem.display_name, "Gemini Models");
+        // Preserved original official model description
+        assert_eq!(gem.description.as_deref(), Some("Gemini 4 Neon, Gemini 4 Carbon"));
+        assert_eq!(gem.buckets.len(), 2);
+        // Labeled 5h bucket won dedup
+        assert_eq!(gem.buckets[0].window, "5h");
+        assert!((gem.buckets[0].remaining_fraction - 0.79).abs() < 1e-6);
+        assert_eq!(gem.buckets[0].reset_time, "2026-12-31T17:38:00Z");
+        assert_eq!(gem.buckets[1].window, "weekly");
+        assert!((gem.buckets[1].remaining_fraction - 0.18).abs() < 1e-6);
+        assert!(!gem.buckets[1].reset_time.is_empty());
+
+        let claude = &q.quota_groups[1];
+        assert_eq!(claude.display_name, "Claude and GPT models");
+        assert_eq!(claude.buckets.len(), 2);
+        assert_eq!(claude.buckets[0].window, "5h");
+        assert!((claude.buckets[0].remaining_fraction - 1.0).abs() < 1e-6);
+        assert_eq!(claude.buckets[1].window, "weekly");
+        assert!((claude.buckets[1].remaining_fraction - 0.50).abs() < 1e-6);
+        assert_eq!(claude.buckets[1].reset_time, "2027-01-01T09:49:00Z");
+    }
+
+    #[tokio::test]
+    async fn powertools_host_broadcast_accounts_updated_sends_cdp_echo_notice() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await.unwrap();
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n";
+            s.write_all(resp.as_bytes()).await.unwrap();
+
+            // Read one masked client WebSocket text frame
+            let mut hdr = [0u8; 2];
+            s.read_exact(&mut hdr).await.unwrap();
+            let len_code = hdr[1] & 0x7F;
+            let len: usize = if len_code <= 125 {
+                len_code as usize
+            } else if len_code == 126 {
+                let mut ext = [0u8; 2];
+                s.read_exact(&mut ext).await.unwrap();
+                u16::from_be_bytes(ext) as usize
+            } else {
+                let mut ext = [0u8; 8];
+                s.read_exact(&mut ext).await.unwrap();
+                u64::from_be_bytes(ext) as usize
+            };
+            let mut mask = [0u8; 4];
+            s.read_exact(&mut mask).await.unwrap();
+            let mut payload = vec![0u8; len];
+            s.read_exact(&mut payload).await.unwrap();
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+            String::from_utf8(payload).unwrap()
+        });
+
+        let (client, _rx) = CdpClient::connect(
+            &format!("ws://127.0.0.1:{port}/devtools/page/echo"),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        let active_targets = Arc::new(Mutex::new(HashMap::new()));
+        active_targets.lock().await.insert("t1".into(), client);
+        let handle = PowertoolsHostHandle {
+            connected: Arc::new(AtomicBool::new(true)),
+            enabled: Arc::new(AtomicBool::new(true)),
+            stop_tx,
+            active_targets,
+        };
+
+        handle.broadcast_accounts_updated().await;
+        let frame_text = server.await.unwrap();
+        let frame_json: Value = serde_json::from_str(&frame_text).unwrap();
+        assert_eq!(frame_json["method"], "Runtime.evaluate");
+        assert_eq!(
+            frame_json["params"]["expression"],
+            "globalThis.__agyPowertoolsNotifyAccountsUpdated?.();"
+        );
     }
 }

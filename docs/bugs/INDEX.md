@@ -7,9 +7,9 @@
 
 | 指标 | `P0` | `P1` | `P2` | `P3` | 合计 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **活跃未解决 (`active/`)** | 2 | 14 | 7 | 2 | **25** |
+| **活跃未解决 (`active/`)** | 2 | 15 | 7 | 2 | **26** |
 | **已解决归档 (`archive/`)** | 0 | 7 | 2 | 0 | **9** |
-| **下一可用编号 (`Next ID`)** | `BUG-P0-03` | `BUG-P1-22` | `BUG-P2-10` | `BUG-P3-03` | — |
+| **下一可用编号 (`Next ID`)** | `BUG-P0-03` | `BUG-P1-23` | `BUG-P2-10` | `BUG-P3-03` | — |
 
 ---
 
@@ -58,11 +58,12 @@
 | `BUG-P2-06` | **P2** | W4 | Web 桥接一键安装隐式依赖外部 `git`/`node`/`python` 且缺 Commit/SHA256 校验；预检失败误清节点延迟 | [BUG-P2-06](active/web-bridge-browser/BUG-P2-06-web-bridge-supply-chain-and-probe.md) |
 | `BUG-P2-09` | **P2** | W3 | 批准配对码后无倒计时与常驻提醒，用户漏点 `Continue to application` 导致配对 180 秒后静默过期（实机 4 连败复现） | [BUG-P2-09](active/web-bridge-browser/BUG-P2-09-pairing-continue-countdown-reminder.md) |
 
-## 6. CDP 前端注入 / 工程质量 / CI 打包 / 文档（`active/ui-ci-engineering/` · 5 项）
+## 6. CDP 前端注入 / 工程质量 / CI 打包 / 文档（`active/ui-ci-engineering/` · 6 项）
 
 | 编号 | 级别 | 波次 | 摘要 | 详情文件 |
 | :--- | :---: | :---: | :--- | :--- |
 | `BUG-P1-11` | **P1** | W3 | `Antigravity 2.39.0` 工作台 DOM 变更导致 `native-bindings.js` 抛 `HC/IC missing` 兼容异常停用 | [BUG-P1-11](active/ui-ci-engineering/BUG-P1-11-antigravity-239-cdp-dom-break.md) |
+| `BUG-P1-22` | **P1** | W1 | Antigravity 左下角面板额度静止未直读本机 `RetrieveUserQuotaSummary` / `modelQuotaApi`，且「刷新当前账号额度」短路走云端失效（代码与单测已修，待实机复测） | [BUG-P1-22](active/ui-ci-engineering/BUG-P1-22-live-local-quota-and-refresh-broken.md) |
 | `BUG-P2-02` | **P2** | W4 | `TelemetryUpdated` 与 `SaveSettings` 大载荷未 `Box` 装箱；`cargo clippy` 积压 `477` 条告警 | [BUG-P2-02](active/ui-ci-engineering/BUG-P2-02-unboxed-events-and-clippy-debt.md) |
 | `BUG-P2-03` | **P2** | W4 | `ci.yml` 仅触发 `main`（特性分支无双端门禁）；Windows 打包脚本回退版本号滞留在 `"1.0.0"` | [BUG-P2-03](active/ui-ci-engineering/BUG-P2-03-ci-branch-blindspot-and-win-ver.md) |
 | `BUG-P2-04` | **P2** | W4 | `modals.rs`（4,239 行）与 `daemon/mod.rs`（4,015 行）巨石膨胀；`std::env::var` 散落 11 文件 | [BUG-P2-04](active/ui-ci-engineering/BUG-P2-04-monolith-files-and-scattered-env.md) |

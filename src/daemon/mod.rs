@@ -421,6 +421,10 @@ struct AutoSwitchRuntime {
     gemini_bridge: GeminiBridgeSupervisor,
     /// Web 桥接多账号接力持棒运行态（对账防抖、最近打开网页记录）
     relay: crate::core::bridge_relay_ops::RelayRuntime,
+    /// 纯 Rust 长驻 CDP 宿主句柄（用于账号/额度更新后即时推送 Antigravity 本地回显）
+    pt_host: std::sync::OnceLock<PowertoolsHostHandle>,
+    /// 上次已推送给 Antigravity 的账号/额度指纹（仅在发生真实变化时广播，避免无关日志/探针刷屏）
+    last_accounts_broadcast_fp: Mutex<String>,
 }
 
 impl AutoSwitchRuntime {
@@ -439,6 +443,8 @@ impl AutoSwitchRuntime {
             switch_lock: Arc::new(Mutex::new(())),
             gemini_bridge: GeminiBridgeSupervisor::new(),
             relay: crate::core::bridge_relay_ops::RelayRuntime::default(),
+            pt_host: std::sync::OnceLock::new(),
+            last_accounts_broadcast_fp: Mutex::new(String::new()),
         }
     }
 
@@ -627,6 +633,54 @@ async fn collect_snapshot(
     })
 }
 
+fn accounts_broadcast_fingerprint(snap: &FullStateSnapshot) -> String {
+    let mut parts = Vec::with_capacity(snap.accounts.len() + 1);
+    parts.push(
+        snap.active_keyring_email
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase(),
+    );
+    for acc in &snap.accounts {
+        let fetched = acc.quota.as_ref().map(|q| q.fetched_at).unwrap_or(0);
+        let groups = acc
+            .quota
+            .as_ref()
+            .map(|q| {
+                q.quota_groups
+                    .iter()
+                    .map(|g| {
+                        let bs = g
+                            .buckets
+                            .iter()
+                            .map(|b| {
+                                format!(
+                                    "{}:{}:{}",
+                                    b.window,
+                                    (b.remaining_fraction.clamp(0.0, 1.0) * 1000.0).round() as i64,
+                                    b.reset_time
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("{}:[{}]", g.display_name, bs)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";")
+            })
+            .unwrap_or_default();
+        parts.push(format!(
+            "{}|{}|{}|{}|{}",
+            acc.id,
+            acc.disabled as u8,
+            acc.bound_proxy_id.as_deref().unwrap_or(""),
+            fetched,
+            groups
+        ));
+    }
+    parts.join("\n")
+}
+
 async fn emit_state(
     store: &Store,
     bridge: &BridgeManager,
@@ -634,7 +688,20 @@ async fn emit_state(
     evt_tx: &Sender<BackendEvent>,
 ) {
     if let Ok(snap) = collect_snapshot(store, bridge, auto_rt).await {
+        let fp = accounts_broadcast_fingerprint(&snap);
         let _ = evt_tx.send(BackendEvent::StateLoaded(Box::new(snap))).await;
+        let changed = {
+            let mut prev = auto_rt.last_accounts_broadcast_fp.lock().await;
+            if *prev != fp {
+                *prev = fp;
+                true
+            } else {
+                false
+            }
+        };
+        if changed && let Some(host) = auto_rt.pt_host.get() {
+            host.broadcast_accounts_updated().await;
+        }
     }
 }
 
@@ -1330,12 +1397,19 @@ fn spawn_auto_switch_monitor(
                     let probe = probe_running_ide_readonly(&settings.auto_switch_quota_group, trigger_pct).await;
                     let now = chrono::Utc::now().timestamp();
 
-                    // 将只读拿到的实时额度同步到当前账号本地缓存（零外网请求）
+                    // 将只读拿到的实时额度同步到当前账号本地缓存（零外网请求），并在发生真实变化时刷新桌面 UI
                     if probe.cdp_connected && !probe.quota_groups.is_empty() {
-                        if let Some(ref em) = probe.email {
+                        let target_email = probe.email.clone().or_else(|| {
+                            crate::core::switcher::detect_active_system_state(&settings).0
+                        });
+                        if let Some(ref em) = target_email {
                             if let Ok(Some(mut acc)) = store.find_account_by_email(em) {
                                 if merge_live_probe_into_account(&mut acc, &probe) {
                                     let _ = store.upsert_account(&acc);
+                                    if let Some(ref q) = acc.quota {
+                                        let _ = store.save_quota_snapshot(&acc.id, q);
+                                    }
+                                    emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
                                 }
                             }
                         }
@@ -1741,6 +1815,7 @@ async fn run_backend_loop(
             }),
         })
     };
+    let _ = auto_rt.pt_host.set(pt_host.clone());
 
     spawn_control_server(
         settings.control_port,

@@ -729,7 +729,31 @@ pub async fn probe_running_ide_readonly(quota_group_mode: &str, trigger_pct: i32
     probe
 }
 
+fn quota_groups_fingerprint(groups: &[QuotaGroup]) -> String {
+    groups
+        .iter()
+        .map(|g| {
+            let bs = g
+                .buckets
+                .iter()
+                .map(|b| {
+                    format!(
+                        "{}:{}:{}",
+                        b.window,
+                        (b.remaining_fraction.clamp(0.0, 1.0) * 1000.0).round() as i64,
+                        b.reset_time
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{}:[{}]", g.display_name.trim().to_ascii_lowercase(), bs)
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 /// 将只读探测到的实时配额组同步回写到当前账号的本地缓存，让 UI 展示实时保持鲜活且零额外 API 请求。
+/// 仅当额度数值/重置时间发生变化，或距上次落库超过 60 秒时返回 `true`，避免 3 秒轮询频繁写 SQLite。
 pub fn merge_live_probe_into_account(acc: &mut AccountRecord, probe: &IdeLiveProbe) -> bool {
     if probe.quota_groups.is_empty() {
         return false;
@@ -780,6 +804,12 @@ pub fn merge_live_probe_into_account(acc: &mut AccountRecord, probe: &IdeLivePro
                 pg.description = Some(old_desc);
             }
         }
+    }
+    let old_fp = quota_groups_fingerprint(&snap.quota_groups);
+    let new_fp = quota_groups_fingerprint(&merged_groups);
+    let age_secs = probe.observed_at.saturating_sub(snap.fetched_at);
+    if old_fp == new_fp && age_secs < 60 {
+        return false;
     }
     snap.quota_groups = merged_groups;
     snap.fetched_at = probe.observed_at;
@@ -836,52 +866,126 @@ const CDP_READONLY_PROBE_EXPR: &str = r#"(() => {
     const visited = new Set();
     let store = null;
     let selectedModel = '';
-    const walk = (node, depth) => {
-      if (!node || depth > 80 || visited.has(node)) return;
-      visited.add(node);
-      const mp = node.memoizedProps;
-      if (mp && mp.value && typeof mp.value === 'object') {
-        if (!store && mp.value.store && typeof mp.value.store.getState === 'function') {
-          store = mp.value.store;
+    if (fiberKey && root[fiberKey]) {
+      const queue = [root[fiberKey]];
+      while (queue.length && visited.size < 450) {
+        const node = queue.shift();
+        if (!node || visited.has(node)) continue;
+        visited.add(node);
+        const mp = node.memoizedProps;
+        if (mp && typeof mp === 'object') {
+          const candStore = mp.value?.store || mp.store;
+          if (!store && candStore && typeof candStore.getState === 'function') {
+            store = candStore;
+          }
+          const cc = mp.value?.cascadeContext;
+          if (!selectedModel && cc?.state?.selectedModel?.label) {
+            selectedModel = String(cc.state.selectedModel.label);
+          }
         }
-        const cc = mp.value.cascadeContext;
-        if (!selectedModel && cc && cc.state && cc.state.selectedModel && cc.state.selectedModel.label) {
-          selectedModel = String(cc.state.selectedModel.label);
-        }
+        if (node.child) queue.push(node.child);
+        if (node.sibling) queue.push(node.sibling);
       }
-      if (node.child) walk(node.child, depth + 1);
-      if (node.sibling) walk(node.sibling, depth + 1);
+    }
+    const parseResetMs = val => {
+      if (typeof val === 'number' && Number.isFinite(val)) return val > 1e8 && val < 1e11 ? Math.round(val * 1000) : val;
+      if (typeof val === 'string') {
+        const s = val.trim();
+        if (!s) return null;
+        if (/^\d+(?:\.\d+)?$/.test(s)) {
+          const n = Number(s);
+          return Number.isFinite(n) ? (n > 1e8 && n < 1e11 ? Math.round(n * 1000) : n) : null;
+        }
+        const ms = Date.parse(s);
+        return Number.isFinite(ms) ? ms : null;
+      }
+      if (val && typeof val === 'object' && val.seconds != null) {
+        const sec = Number(val.seconds);
+        if (!Number.isFinite(sec)) return null;
+        const nanos = Number(val.nanos);
+        return Math.round(sec * 1000) + (Number.isFinite(nanos) ? Math.floor(nanos / 1e6) : 0);
+      }
+      return null;
     };
-    if (fiberKey) walk(root[fiberKey], 0);
+    const classifyWin = b => {
+      const w = String(b.window || b.windowName || '').trim();
+      if (/^(?:week(?:ly)?|7[\s_-]*d(?:ays?)?|seven[\s_-]*days?|每周|周限额|周)$/i.test(w)) return 'weekly';
+      if (/^(?:5[\s_-]*h(?:ours?)?|five[\s_-]*hours?|5\s*小时|五小时)$/i.test(w)) return '5h';
+      const hint = `${b.bucketId || b.id || ''} ${b.displayName || ''} ${b.description || ''}`;
+      return /week(?:ly)?|7[\s_-]*d(?:ays?)?|seven[\s_-]*days?|每周|周限额/i.test(hint) ? 'weekly' : '5h';
+    };
+    const pickQuotaBase = st => {
+      const queries = st.modelQuotaApi?.queries;
+      if (queries && typeof queries === 'object') {
+        let best = null, bestTs = -1, bestIsAll = false, fallback = null, fbTs = -1;
+        for (const [k, q] of Object.entries(queries)) {
+          if (/^scope:/i.test(k) || !q || typeof q !== 'object' || !q.data) continue;
+          const d = q.data.quotaSummary || q.data.response || q.data;
+          if (!d || (!Array.isArray(d.groups) && !Array.isArray(d.buckets))) continue;
+          const ts = Number(q.fulfilledTimeStamp) || 0;
+          const isAll = k === 'all';
+          const ok = q.status !== 'rejected' && !d.readFailed;
+          if (ok) {
+            if (!best || (isAll && !bestIsAll) || (isAll === bestIsAll && ts > bestTs)) {
+              best = d; bestTs = ts; bestIsAll = isAll;
+            }
+          } else if (!fallback || ts > fbTs) {
+            fallback = d; fbTs = ts;
+          }
+        }
+        if (best) return best;
+        if (fallback) return fallback;
+      }
+      return st.userStatus?.quotaSummary || st.quota || st.userQuota || null;
+    };
     if (store) {
       const st = store.getState() || {};
       const us = st.userStatus || {};
       if (typeof us.email === 'string') out.email = us.email.trim();
-      const rawGroups = us.quotaSummary?.groups || st.quota?.groups || st.userQuota?.groups || [];
+      const qBase = pickQuotaBase(st);
+      let rawGroups = Array.isArray(qBase?.groups) ? qBase.groups : [];
+      if (!rawGroups.length && Array.isArray(qBase?.buckets) && qBase.buckets.length) {
+        const grouped = new Map();
+        for (const b of qBase.buckets) {
+          if (!b || b.disabled === true) continue;
+          const hint = `${b.groupDisplayName || b.groupName || b.groupKey || b.groupId || ''} ${b.bucketId || b.id || ''} ${b.displayName || ''}`;
+          const gName = b.groupDisplayName || b.groupName || (/argon/i.test(hint) ? 'Argon' : /claude|anthropic|gpt|openai|\b3p\b/i.test(hint) ? 'Claude / GPT' : /gemini/i.test(hint) ? 'Gemini' : 'Quota');
+          const key = String(gName).toLowerCase();
+          if (!grouped.has(key)) grouped.set(key, { displayName: gName, buckets: [] });
+          grouped.get(key).buckets.push(b);
+        }
+        rawGroups = [...grouped.values()];
+      }
       if (Array.isArray(rawGroups)) {
         for (const g of rawGroups) {
           if (!g || typeof g !== 'object') continue;
-          const buckets = [];
+          const byWin = new Map();
           for (const b of (Array.isArray(g.buckets) ? g.buckets : [])) {
             if (!b || b.disabled === true) continue;
-            const frac = (b.remaining && b.remaining.case === 'remainingFraction')
+            const rawFrac = (b.remaining && b.remaining.case === 'remainingFraction' && b.remaining.value !== undefined)
               ? b.remaining.value
-              : b.remainingFraction;
-            const rt = b.resetTime;
-            const resetMs = rt && rt.seconds != null
-              ? Number(rt.seconds) * 1000 + Math.floor((Number(rt.nanos) || 0) / 1e6)
-              : (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null);
-            const bid = String(b.bucketId || '');
-            buckets.push({
+              : (b.remainingFraction ?? b.remaining_fraction);
+            const frac = (typeof rawFrac === 'number' && Number.isFinite(rawFrac)) ? Math.max(0, Math.min(1, rawFrac)) : null;
+            if (frac === null) continue;
+            const win = classifyWin(b);
+            const bid = String(b.bucketId || b.id || win);
+            const label = typeof b.displayName === 'string' && b.displayName.trim() ? b.displayName.trim() : '';
+            const entry = {
               bucket_id: bid,
-              window: (b.window === 'weekly' || /weekly/i.test(bid)) ? 'weekly' : '5h',
-              remaining_fraction: (typeof frac === 'number' && Number.isFinite(frac)) ? frac : null,
-              reset_time_ms: resetMs
-            });
+              window: win,
+              remaining_fraction: frac,
+              reset_time_ms: parseResetMs(b.resetTime ?? b.resetTimeMs),
+              _labeled: Boolean(label)
+            };
+            const prev = byWin.get(win);
+            if (!prev || (entry._labeled && !prev._labeled) || (entry._labeled === prev._labeled && entry.remaining_fraction < prev.remaining_fraction)) {
+              byWin.set(win, entry);
+            }
           }
+          const buckets = [byWin.get('5h'), byWin.get('weekly')].filter(Boolean).map(({ _labeled, ...rest }) => rest);
           if (buckets.length) {
             out.quotaGroups.push({
-              display_name: String(g.displayName || ''),
+              display_name: String(g.displayName || g.groupKey || g.groupId || g.name || 'Quota'),
               key: '',
               buckets
             });
@@ -1620,5 +1724,64 @@ mod tests {
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].account_id, "a_partial");
         assert_eq!(ranked[0].queue_position, Some(1));
+    }
+
+    #[test]
+    fn merge_live_probe_dedups_unchanged_ticks_and_updates_on_delta() {
+        let now = 1_800_000_000i64;
+        let mut acc = make_acc("a1", "live@example.com", "PRO", Some("p_ok"), 0.80, 0.20, 72000, now);
+        acc.quota.as_mut().unwrap().quota_groups[0].description = Some("Gemini 4".into());
+
+        let probe_1 = IdeLiveProbe {
+            ide_running: true,
+            cdp_connected: true,
+            email: Some("live@example.com".into()),
+            quota_groups: vec![LiveQuotaGroup {
+                display_name: "Gemini".into(),
+                key: "gemini".into(),
+                buckets: vec![
+                    LiveQuotaBucket {
+                        bucket_id: "gemini_5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: Some(0.79),
+                        reset_time_ms: Some((now + 16_680) * 1000),
+                    },
+                    LiveQuotaBucket {
+                        bucket_id: "gemini_7d".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: Some(0.18),
+                        reset_time_ms: Some((now + 73_920) * 1000),
+                    },
+                ],
+            }],
+            observed_at: now + 3,
+            ..Default::default()
+        };
+
+        // First update changes fractions -> returns true and preserves description
+        assert!(merge_live_probe_into_account(&mut acc, &probe_1));
+        assert_eq!(
+            acc.quota.as_ref().unwrap().quota_groups[0].description.as_deref(),
+            Some("Gemini 4")
+        );
+
+        // Identical tick 3s later -> returns false (avoids SQLite write churn)
+        let mut probe_same = probe_1.clone();
+        probe_same.observed_at = now + 6;
+        assert!(!merge_live_probe_into_account(&mut acc, &probe_same));
+
+        // Identical tick >= 60s later -> refreshes fetched_at
+        probe_same.observed_at = now + 65;
+        assert!(merge_live_probe_into_account(&mut acc, &probe_same));
+
+        // Immediate quota drop -> returns true immediately even 3s later
+        let mut probe_drop = probe_1;
+        probe_drop.observed_at = now + 68;
+        probe_drop.quota_groups[0].buckets[0].remaining_fraction = Some(0.75);
+        assert!(merge_live_probe_into_account(&mut acc, &probe_drop));
+        assert!(
+            (acc.quota.as_ref().unwrap().quota_groups[0].buckets[0].remaining_fraction - 0.75).abs()
+                < 1e-6
+        );
     }
 }

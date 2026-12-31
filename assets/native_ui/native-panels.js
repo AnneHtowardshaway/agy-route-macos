@@ -341,15 +341,32 @@
       .pt-trail-node[data-status=running] .pt-trail-label{color:var(--foreground);font-weight:var(--agy-fw-medium,500)}
       .pt-trail-dur{flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted-foreground)}
       .pt-trail-node[data-status=running] .pt-trail-dur{color:var(--primary)}
-      .pt-ov-quota-body{padding:2px 0 4px;display:flex;flex-direction:column;gap:2px}
-      .pt-ov-quota-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 8px;border:0;border-radius:8px;background:transparent;color:var(--foreground);font:inherit;font-size:12px;cursor:pointer;text-align:left;transition:background 120ms ease}
+      .pt-ov-quota-body{padding:4px 0 6px;display:flex;flex-direction:column;gap:6px}
+      .pt-ov-quota-card{display:flex;flex-direction:column;gap:6px;width:100%;padding:8px 9px;border:1px solid color-mix(in srgb,var(--border) 75%,transparent);border-radius:9px;background:color-mix(in srgb,var(--secondary) 46%,transparent);color:var(--foreground);font:inherit;font-size:12px;cursor:pointer;text-align:left;box-sizing:border-box;transition:background 120ms ease,border-color 120ms ease}
       .pt-ov-codex-quota{cursor:default}
-      button.pt-ov-quota-row:hover{background:color-mix(in srgb,var(--secondary) 80%,transparent)}
-      .pt-ov-quota-pills{display:grid;grid-auto-flow:column;grid-auto-columns:72px;gap:6px;flex:none;font-variant-numeric:tabular-nums}
-      .pt-ov-qpill{position:relative;overflow:hidden;display:inline-flex;align-items:center;justify-content:space-between;gap:4px;width:72px;height:21px;padding:0 6px;border-radius:6px;font-size:11px;white-space:nowrap;box-sizing:border-box;background:color-mix(in srgb,var(--secondary) 85%,transparent);color:var(--foreground)}
-      .pt-ov-qpill-bar{position:absolute;left:0;bottom:0;height:2px;background:var(--primary)}
-      .pt-ov-qpill[data-tone=warning] .pt-ov-qpill-bar{background:var(--warning)}.pt-ov-qpill[data-tone=warning]{color:var(--warning)}
-      .pt-ov-qpill[data-tone=critical] .pt-ov-qpill-bar{background:var(--error)}.pt-ov-qpill[data-tone=critical]{color:var(--pt-error-text,var(--error))}
+      button.pt-ov-quota-card:hover{background:color-mix(in srgb,var(--secondary) 78%,transparent);border-color:color-mix(in srgb,var(--foreground) 16%,var(--border))}
+      button.pt-ov-quota-card:focus-visible{outline:2px solid var(--primary);outline-offset:-1px}
+      .pt-ov-quota-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+      .pt-ov-quota-title{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12px;font-weight:var(--agy-fw-semibold,600);color:var(--foreground)}
+      .pt-ov-quota-dot{width:6px;height:6px;border-radius:9999px;flex:none;background:var(--primary)}
+      .pt-ov-quota-dot[data-tone=warning]{background:var(--warning)}.pt-ov-quota-dot[data-tone=critical]{background:var(--error)}
+      .pt-ov-quota-buckets{display:flex;flex-direction:column;gap:6px}
+      .pt-ov-qbucket{display:flex;flex-direction:column;gap:3px;min-width:0;font-variant-numeric:tabular-nums}
+      .pt-ov-qbucket-row{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0;line-height:1.25}
+      .pt-ov-qbucket-win{flex:none;font-size:11px;font-weight:var(--agy-fw-medium,500);color:var(--muted-foreground)}
+      .pt-ov-qbucket-right{display:inline-flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto}
+      .pt-ov-qbucket-reset{font-size:10.5px;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .pt-ov-qbucket-pct{flex:none;min-width:2.8em;text-align:right;font-size:11.5px;font-weight:var(--agy-fw-semibold,600);color:var(--foreground)}
+      .pt-ov-qbucket[data-tone=warning] .pt-ov-qbucket-pct{color:var(--warning)}
+      .pt-ov-qbucket[data-tone=critical] .pt-ov-qbucket-pct{color:var(--pt-error-text,var(--error))}
+      .pt-ov-qbar{display:block;width:100%;height:3px;border-radius:9999px;background:color-mix(in srgb,var(--muted-foreground) 20%,transparent);overflow:hidden}
+      .pt-ov-qbar-fill{display:block;height:100%;border-radius:inherit;background:var(--primary);transition:width 200ms ease}
+      .pt-ov-qbucket[data-tone=warning] .pt-ov-qbar-fill{background:var(--warning)}
+      .pt-ov-qbucket[data-tone=critical] .pt-ov-qbar-fill{background:var(--error)}
+      .pt-ov-quota-refresh{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);cursor:pointer;flex:none;transition:background 120ms ease,color 120ms ease}
+      .pt-ov-quota-refresh:hover{background:color-mix(in srgb,var(--secondary) 85%,transparent);color:var(--foreground)}
+      .pt-ov-quota-refresh:disabled{opacity:.55;cursor:default}
+      .pt-ov-quota-err{margin:2px 2px 4px;padding:5px 7px;border-radius:6px;font-size:11px;line-height:1.35;color:var(--pt-error-text,var(--error));background:color-mix(in srgb,var(--error) 10%,transparent);border:1px solid color-mix(in srgb,var(--error) 24%,transparent)}
       @keyframes pt-beacon{0%{box-shadow:0 0 0 2.5px var(--background),0 0 0 2.5px color-mix(in srgb,var(--primary) 45%,transparent)}75%{box-shadow:0 0 0 2.5px var(--background),0 0 0 7px transparent}100%{box-shadow:0 0 0 2.5px var(--background),0 0 0 7px transparent}}
       @media(prefers-reduced-motion:reduce){.pt-trail-dot{animation:none!important}.pt-dot-progress-fill{transition:none!important}}
       .pt-outline{position:absolute;left:0;top:50%;transform:translateY(-50%);z-index:20;display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:28px;max-height:min(300px,46%);padding:8px 0;overflow-y:auto;scrollbar-width:none;box-sizing:border-box;-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 10px,#000 calc(100% - 10px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 10px,#000 calc(100% - 10px),transparent 100%)}.pt-outline::-webkit-scrollbar{display:none}.pt-outline-item{width:24px;height:10px;padding:0 0 0 7px;flex:none;display:flex;align-items:center;justify-content:flex-start;cursor:pointer;border:0;border-radius:4px;background:transparent;color:var(--muted-foreground)}.pt-outline-item:focus-visible{outline:none}.pt-outline-bar{display:block;width:10px;height:2px;border-radius:999px;background:color-mix(in srgb,var(--foreground) 22%,transparent);transition:width 140ms ease,background-color 140ms ease,opacity 140ms ease}.pt-outline:hover .pt-outline-bar{background:color-mix(in srgb,var(--foreground) 34%,transparent)}.pt-outline-item[data-active=true] .pt-outline-bar{width:14px;background:color-mix(in srgb,var(--foreground) 68%,transparent)}.pt-outline-item:hover .pt-outline-bar,.pt-outline-item:focus-visible .pt-outline-bar{width:16px;background:var(--foreground)}
@@ -375,9 +392,19 @@
       .pt-acct-pop-list{display:flex;flex-direction:column;gap:4px;max-height:316px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}
       .pt-acct-pop-item{display:flex;flex-direction:column;gap:6px;flex-shrink:0;width:100%;padding:8px 10px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--foreground);text-align:left;cursor:pointer;font:inherit;transition:background 120ms ease,border-color 120ms ease}
       .pt-acct-pop-item:hover{background:var(--secondary)}.pt-acct-pop-item[data-active=true]{background:color-mix(in srgb,var(--primary) 8%,var(--secondary));border-color:color-mix(in srgb,var(--primary) 32%,var(--border))}.pt-acct-pop-item[data-disabled=true]{opacity:.62}.pt-acct-pop-item:disabled{cursor:not-allowed}.pt-acct-pop-item:disabled:hover{background:transparent}.pt-acct-pop-item:focus-visible{outline:2px solid var(--primary);outline-offset:-1px}
-      .pt-acct-mini-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.pt-acct-mini-group{display:flex;flex-direction:column;gap:4px;min-width:0}
-      .pt-acct-mini-head{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11px;min-width:0}.pt-acct-mini-name{display:inline-flex;align-items:center;gap:4px;min-width:0;color:var(--muted-foreground)}.pt-acct-mini-name>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .pt-acct-mini-bar{display:block;width:100%;height:4px;border-radius:9999px;background:color-mix(in srgb,var(--muted-foreground) 20%,transparent);overflow:hidden}.pt-acct-mini-fill{display:block;height:100%;border-radius:inherit}
+      .pt-acct-mini-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+      .pt-acct-mini-group{display:flex;flex-direction:column;gap:5px;min-width:0;padding:6px 7px;border-radius:7px;background:color-mix(in srgb,var(--secondary) 52%,transparent);border:1px solid color-mix(in srgb,var(--border) 68%,transparent)}
+      .pt-acct-mini-head{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11px;min-width:0}.pt-acct-mini-name{display:inline-flex;align-items:center;gap:4px;min-width:0;font-weight:var(--agy-fw-semibold,600);color:var(--foreground)}.pt-acct-mini-name>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .pt-acct-mini-buckets{display:flex;flex-direction:column;gap:4px;min-width:0}
+      .pt-acct-mini-bucket{display:flex;flex-direction:column;gap:2.5px;min-width:0;font-variant-numeric:tabular-nums;opacity:.86}
+      .pt-acct-mini-bucket[data-focus=true]{opacity:1}
+      .pt-acct-mini-brow{display:flex;align-items:baseline;justify-content:space-between;gap:4px;min-width:0;line-height:1.2}
+      .pt-acct-mini-win{flex:none;font-size:10px;font-weight:var(--agy-fw-medium,500);color:var(--muted-foreground)}
+      .pt-acct-mini-bucket[data-focus=true] .pt-acct-mini-win{color:var(--foreground)}
+      .pt-acct-mini-meta{display:inline-flex;align-items:baseline;gap:4px;min-width:0;margin-left:auto}
+      .pt-acct-mini-reset{font-size:9.5px;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .pt-acct-mini-pct{flex:none;font-size:10.5px;font-weight:var(--agy-fw-semibold,600)}
+      .pt-acct-mini-bar{display:block;width:100%;height:3px;border-radius:9999px;background:color-mix(in srgb,var(--muted-foreground) 20%,transparent);overflow:hidden}.pt-acct-mini-fill{display:block;height:100%;border-radius:inherit}
       .pt-acct-pop-foot{display:flex;flex-direction:column;gap:2px;padding-top:6px;border-top:1px solid var(--border)}
       .pt-acct-pop-action{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border-radius:6px;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12px;cursor:pointer;text-align:left}.pt-acct-pop-action:hover{background:var(--secondary)}
       .pt-acct-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:34px}
@@ -1596,15 +1623,28 @@
         ]
       });
     }
-    const readBucketFraction=b=>{const raw=b?.remaining?.case==='remainingFraction'?b.remaining.value:b?.remainingFraction;return typeof raw==='number'&&Number.isFinite(raw)?Math.max(0,Math.min(1,raw)):null;};
-    const readBucketResetMs=(b,frac=readBucketFraction(b))=>{if(frac!=null&&frac>=1&&b?.description==='')return null;return D?.timestampToMs?D.timestampToMs(b?.resetTime??b?.resetTimeMs):(Number.isFinite(b?.resetTimeMs)?b.resetTimeMs:(b?.resetTime?.seconds!=null?Number(b.resetTime.seconds)*1000+Math.floor((Number(b.resetTime.nanos)||0)/1e6):null));};
-    const normalizeLiveGroups=rawGroups=>(Array.isArray(rawGroups)?rawGroups:[]).filter(g=>g&&typeof g==='object').map(g=>({
-      displayName:typeof g.displayName==='string'?g.displayName:'',
-      buckets:(Array.isArray(g.buckets)?g.buckets:[]).filter(b=>b&&b.disabled!==true).map(b=>{
-        const remainingFraction=readBucketFraction(b);
-        return{bucketId:String(b.bucketId||''),window:b.window==='weekly'||/weekly/i.test(b.bucketId||'')?'weekly':'5h',remainingFraction,resetTimeMs:readBucketResetMs(b,remainingFraction)};
-      })
-    }));
+    const readBucketFraction=b=>{const raw=b?.remaining?.case==='remainingFraction'?b.remaining.value:(b?.remainingFraction??b?.remaining_fraction);return typeof raw==='number'&&Number.isFinite(raw)?Math.max(0,Math.min(1,raw)):null;};
+    const readBucketResetMs=(b,frac=readBucketFraction(b))=>{
+      if(frac!=null&&frac>=1&&b?.description==='')return null;
+      const H=helpers();
+      if(typeof H?.parseQuotaResetMs==='function')return H.parseQuotaResetMs(b?.resetTime??b?.resetTimeMs??b?.reset_time??b?.reset_time_ms);
+      return D?.timestampToMs?D.timestampToMs(b?.resetTime??b?.resetTimeMs):(Number.isFinite(b?.resetTimeMs)?b.resetTimeMs:(b?.resetTime?.seconds!=null?Number(b.resetTime.seconds)*1000+Math.floor((Number(b.resetTime.nanos)||0)/1e6):null));
+    };
+    const normalizeLiveGroups=rawGroups=>{
+      const H=helpers();
+      if(typeof H?.normalizeQuotaSummaryPayload==='function'){
+        const norm=H.normalizeQuotaSummaryPayload({groups:rawGroups});
+        if(norm&&Array.isArray(norm.groups))return norm.groups;
+      }
+      return (Array.isArray(rawGroups)?rawGroups:[]).filter(g=>g&&typeof g==='object').map(g=>({
+        displayName:typeof g.displayName==='string'?g.displayName:String(g.groupKey||g.groupId||g.name||''),
+        buckets:(Array.isArray(g.buckets)?g.buckets:[]).filter(b=>b&&b.disabled!==true).map(b=>{
+          const remainingFraction=readBucketFraction(b);
+          const win=typeof H?.classifyQuotaWindow==='function'?H.classifyQuotaWindow(b):(b.window==='weekly'||/weekly|7d|每周/i.test(`${b.windowName||''} ${b.bucketId||''}`)?'weekly':'5h');
+          return{bucketId:String(b.bucketId||b.id||win),window:win,remainingFraction,resetTimeMs:readBucketResetMs(b,remainingFraction)};
+        })
+      }));
+    };
     const resolveEffectiveActiveAccount=(store,cap,{fallbackFirst=false}={})=>{
       const accounts=Array.isArray(store?.accounts)?store.accounts:[];
       const capEmail=String(cap?.email||'').trim().toLowerCase();
@@ -1634,48 +1674,92 @@
       }
       return text('当前窗口的账号未通过凭据校验，实时额度已暂停。','The window account could not be verified. Live quota is paused.');
     };
-    const fuseActiveAccount=(acct,isActive,liveGroups,capEmail)=>{
+    const fuseActiveAccount=(acct,isActive,liveGroups,capEmail,opts={})=>{
       if(!acct||!isActive||!Array.isArray(liveGroups)||!liveGroups.length)return acct;
       const acctEmail=String(acct.email||'').trim().toLowerCase(),liveEmail=String(capEmail||'').trim().toLowerCase();
       if(liveEmail&&acctEmail&&liveEmail!==acctEmail)return acct;
+      const liveSource=String(opts?.liveSource||'');
+      const liveFetchedAt=Number(opts?.liveFetchedAt)||0;
+      const acctSyncedAt=Number(acct.syncedAtMs)||0;
+      // When agy-route holds a fresher snapshot than passive local Antigravity state,
+      // preserve agy-route's groups so refreshes performed inside agy-route echo back immediately.
+      if(liveSource==='agy-route'&&Array.isArray(acct.groups)&&acct.groups.length)return acct;
+      if(Array.isArray(acct.groups)&&acct.groups.length&&acctSyncedAt>0&&liveFetchedAt>0&&acctSyncedAt>=liveFetchedAt)return acct;
       return{...acct,groups:liveGroups};
     };
     const groupQuotaHint=(group,bucket,winMode)=>{
+      const H=helpers(),lang=env.options?.()?.language||'zh-CN',nowMs=Date.now();
       const weeklyBucket=winMode==='5h'&&bucket?.window==='5h'?group.buckets.find(item=>item.window==='weekly'):null;
       const weeklyTight=Boolean(weeklyBucket&&!weeklyBucket.isReset&&(weeklyBucket.tone==='critical'||weeklyBucket.tone==='warning')&&(bucket.effectiveFraction==null||(weeklyBucket.effectiveFraction!=null&&weeklyBucket.effectiveFraction<bucket.effectiveFraction)));
       const displayTone=weeklyTight?weeklyBucket.tone:(bucket?.tone||'ok');
       const weeklyPct=weeklyTight&&weeklyBucket?.effectiveFraction!=null?Math.round(weeklyBucket.effectiveFraction*100):null;
       const parts=[];
       if(bucket?.isReset)parts.push(text('按上次记录的重置窗口本地推算（非实时）','Estimated locally from last recorded reset window'));
+      else if(bucket?.resetTimeMs&&H?.formatResetCountdown){
+        const cd=H.formatResetCountdown(bucket.resetTimeMs,nowMs,lang);
+        if(cd)parts.push(cd);
+      }
       if(weeklyPct!=null)parts.push(text(`周限额仅剩 ${weeklyPct}%`,`Weekly quota at ${weeklyPct}%`));
-      return{displayTone,weeklyTight,weeklyPct,tip:parts.length?parts.join(String(env.options?.()?.language||'').startsWith('zh-')?'；':'; '):undefined};
+      return{displayTone,weeklyTight,weeklyPct,tip:parts.length?parts.join(String(lang).startsWith('zh-')?'；':'; '):undefined};
     };
     const buildQuotaGroupRows=(groups,lang,now,H)=>{
       const shortLabel=g=>{const m=H?.quotaGroupMeta?.(g);if(m?.compactName)return m.compactName;const name=g?.displayName||'';return /argon/i.test(name)?'Argon':/claude|gpt/i.test(name)?'Claude/GPT':/gemini/i.test(name)?'Gemini':name||'-';};
       const fmtReset=ms=>ms?(H?.formatResetCountdown?H.formatResetCountdown(ms,now,lang):new Date(ms).toLocaleString(lang,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})):'';
+      const fmtInlineReset=(ms,opts={})=>typeof H?.formatInlineQuotaReset==='function'
+        ?H.formatInlineQuotaReset(ms,now,lang,opts)
+        :(opts?.isReset?text('已重置','Reset'):(ms&&H?.formatCompactCountdown?H.formatCompactCountdown(ms,now):''));
       let minBucket=null;
-      const rows=groups.map((group,idx)=>{
-        const buckets=(Array.isArray(group?.buckets)?group.buckets:[]).filter(b=>b&&b.disabled!==true).map(b=>{
-          const frac=readBucketFraction(b),resetMs=readBucketResetMs(b,frac),win=b?.window==='weekly'||/weekly/i.test(b?.bucketId||'')?'weekly':'5h';
-          const pct=frac==null?null:Math.round(frac*100);
-          const tone=pct==null?'ok':pct<10?'critical':pct<25?'warning':'ok';
-          const item={win,pct,tone,resetMs,id:b?.bucketId||`${idx}-${win}`};
-          if(pct!=null&&(!minBucket||pct<minBucket.pct))minBucket=item;
-          return item;
-        }).filter(b=>b.pct!=null);
-        const ordered=[...buckets.filter(b=>b.win==='5h'),...buckets.filter(b=>b.win==='weekly')];
-        return ordered.length?{group,idx,ordered}:null;
+      const rows=(Array.isArray(groups)?groups:[]).map((group,idx)=>{
+        const byWin=new Map();
+        for(const b of (Array.isArray(group?.buckets)?group.buckets:[])){
+          if(!b||b.disabled===true)continue;
+          const frac=readBucketFraction(b);
+          if(frac==null)continue;
+          const resetMs=readBucketResetMs(b,frac);
+          const win=typeof H?.classifyQuotaWindow==='function'
+            ?H.classifyQuotaWindow(b)
+            :(b?.window==='weekly'||/weekly|7d|seven_days|每周|周限额/i.test(`${b?.windowName||''} ${b?.bucketId||''} ${b?.displayName||''}`)?'weekly':'5h');
+          const pct=Math.round(frac*100);
+          const tone=pct<10?'critical':pct<25?'warning':'ok';
+          const labeled=Boolean(typeof b?.displayName==='string'&&b.displayName.trim());
+          const item={win,pct,tone,resetMs,id:b?.bucketId||b?.id||`${idx}-${win}`,_labeled:labeled};
+          const prev=byWin.get(win);
+          if(!prev||(item._labeled&&!prev._labeled)||(item._labeled===prev._labeled&&item.pct<prev.pct)){
+            byWin.set(win,item);
+          }
+        }
+        const ordered=[byWin.get('5h'),byWin.get('weekly')].filter(Boolean).map(({_labeled,...rest})=>rest);
+        if(!ordered.length)return null;
+        for(const item of ordered){
+          if(!minBucket||item.pct<minBucket.pct)minBucket=item;
+        }
+        const worstTone=ordered.some(b=>b.tone==='critical')?'critical':ordered.some(b=>b.tone==='warning')?'warning':'ok';
+        return {group,idx,ordered,worstTone};
       }).filter(Boolean);
-      return{rows,minBucket,shortLabel,fmtReset};
+      return{rows,minBucket,shortLabel,fmtReset,fmtInlineReset};
     };
     function OverviewQuota(){
       useData();
       const opts=env.options?.()||{};
-      const groups=env.account?.()?.groups||[];
+      const liveGroups=env.account?.()?.groups||[];
+      const store=env.accounts?.(),cap=env.capabilities?.()||{};
+      const H=helpers();
+      const fallbackActive=liveGroups.length?null:(H?.resolveCurrentAccount?H.resolveCurrentAccount(store,cap):resolveEffectiveActiveAccount(store,cap,{fallbackFirst:false}).active);
+      const groups=liveGroups.length?liveGroups:(Array.isArray(fallbackActive?.groups)?fallbackActive.groups:[]);
       const [open,setOpen]=R.useState?R.useState(()=>readOvOpen('quota',true)):[true,()=>{}];
+      const [now,setNow]=R.useState?R.useState(()=>Date.now()):[Date.now(),()=>{}];
+      const [refreshing,setRefreshing]=R.useState?R.useState(false):[false,()=>{}];
+      const [refreshErr,setRefreshErr]=R.useState?R.useState(''):['',()=>{}];
+      const aliveRef=R.useRef?R.useRef(true):{current:true};
       const showCodex=Boolean(opts.overviewQuota&&opts.overviewCodexQuota&&!env.isRemoteSsh?.());
       const codexQuota=showCodex?env.codexQuota?.():null;
-      const now=Date.now();
+      R.useEffect?.(()=>{aliveRef.current=true;return()=>{aliveRef.current=false;};},[]);
+      R.useEffect?.(()=>{
+        if(!open)return;
+        setNow(Date.now());
+        const timer=setInterval(()=>setNow(Date.now()),30000);
+        return()=>clearInterval(timer);
+      },[open]);
       R.useEffect?.(()=>{
         if(showCodex)env.refreshCodexQuota?.();
       },[showCodex]);
@@ -1690,34 +1774,83 @@
         return()=>clearTimeout(timer);
       },[codexQuota]);
       if(!opts.overviewQuota)return null;
-      const lang=opts.language||'zh-CN',H=helpers();
-      const {rows,minBucket,shortLabel,fmtReset}=buildQuotaGroupRows(groups,lang,now,H);
-      const codexPills=[['fiveHour','5h'],['weekly','weekly']].flatMap(([id,win])=>{
+      const lang=opts.language||'zh-CN';
+      const {rows,minBucket,shortLabel,fmtReset,fmtInlineReset}=buildQuotaGroupRows(groups,lang,now,H);
+      const codexBuckets=[['fiveHour','5h'],['weekly','weekly']].flatMap(([id,win])=>{
         const quota=codexQuota?.[id],resetMs=quota?.resetsAt?quota.resetsAt*1000:null;
         if(!Number.isFinite(quota?.remainingFraction)||(resetMs&&resetMs<=now))return [];
         const pct=Math.round(quota.remainingFraction*100);
         return [{id,win,pct,resetMs,tone:pct<10?'critical':pct<25?'warning':'ok'}];
       });
-      if(!rows.length&&!codexPills.length)return null;
+      if(!rows.length&&!codexBuckets.length)return null;
       const badge=rows.length?(open?String(rows.length):(minBucket?`${minBucket.pct}%`:String(rows.length))):undefined;
       const badgeTone=!open&&minBucket&&minBucket.tone!=='ok'?minBucket.tone:undefined;
-      const renderPills=buckets=>h('span',{className:'pt-ov-quota-pills'},...buckets.map(b=>{
-        const winLbl=b.win==='weekly'?text('周','7d'):'5h';
+      const doRefresh=async e=>{
+        e?.stopPropagation?.();
+        if(refreshing)return;
+        setRefreshing(true);
+        setRefreshErr('');
+        try{
+          const res=await env.refreshAccountQuotas?.('');
+          if(aliveRef.current&&res?.credentialMismatch){
+            setRefreshErr(text('检测到系统凭据与当前显示账号不一致，已跳过同步','Credential mismatch detected; skipped sync'));
+          }
+        }catch(err){
+          if(aliveRef.current)setRefreshErr(err?.message||text('刷新当前账号额度失败','Failed to refresh current account quota'));
+        }finally{
+          if(aliveRef.current)setRefreshing(false);
+        }
+      };
+      const renderBuckets=(buckets,prefix)=>h('div',{className:'pt-ov-quota-buckets'},...buckets.map(b=>{
+        const winLbl=b.win==='weekly'?text('周额','Weekly'):'5H';
+        const resetInline=fmtInlineReset(b.resetMs,{showResetWhenPast:b.pct<100});
         const resetTip=fmtReset(b.resetMs);
-        return h('span',{key:b.id,className:'pt-ov-qpill','data-tone':b.tone,'data-pt-tip':resetTip?`${winLbl} ${b.pct}% (${resetTip})`:`${winLbl} ${b.pct}%`,'data-pt-tip-place':'left'},
-          h('span',{className:'pt-muted',style:{fontSize:10.5}},winLbl),
-          h('span',null,`${b.pct}%`),
-          h('span',{className:'pt-ov-qpill-bar',style:{width:`${b.pct}%`}}));
+        return h('div',{
+          key:b.id,
+          className:'pt-ov-qbucket',
+          'data-tone':b.tone,
+          'data-window':b.win,
+          'data-testid':`${prefix}-${b.win}`,
+          'data-pt-tip':resetTip?`${winLbl} ${b.pct}% · ${resetTip}`:`${winLbl} ${b.pct}%`,
+          'data-pt-tip-place':'left'
+        },
+          h('div',{className:'pt-ov-qbucket-row'},
+            h('span',{className:'pt-ov-qbucket-win'},winLbl),
+            h('span',{className:'pt-ov-qbucket-right'},
+              resetInline&&h('span',{className:'pt-ov-qbucket-reset','data-testid':`${prefix}-${b.win}-reset`},resetInline),
+              h('span',{className:'pt-ov-qbucket-pct','data-testid':`${prefix}-${b.win}-pct`},`${b.pct}%`))),
+          h('span',{className:'pt-ov-qbar'},h('span',{className:'pt-ov-qbar-fill',style:{width:`${Math.max(0,Math.min(100,b.pct))}%`}})));
       }));
-      const children=rows.map(({group,idx,ordered})=>h('button',{
-        key:group.displayName||idx,type:'button',className:'pt-ov-quota-row',
+      const children=rows.map(({group,idx,ordered,worstTone})=>h('button',{
+        key:group.displayName||idx,type:'button',className:'pt-ov-quota-card',
         'data-testid':`agy-overview-quota-row-${idx}`,
         onClick:()=>{env.openManagementTab?.('quota');}
       },
-        h('span',{className:'pt-label',style:{fontWeight:'var(--agy-fw-medium,500)'}},shortLabel(group)),
-        renderPills(ordered)));
-      if(codexPills.length)children.push(h('div',{key:'codex',className:'pt-ov-quota-row pt-ov-codex-quota','data-testid':'agy-overview-quota-codex'},
-        h('span',{className:'pt-label',style:{fontWeight:'var(--agy-fw-medium,500)'}},'Codex'),renderPills(codexPills)));
+        h('div',{className:'pt-ov-quota-head'},
+          h('span',{className:'pt-ov-quota-title'},
+            h('span',{className:'pt-ov-quota-dot','data-tone':worstTone,'aria-hidden':true}),
+            h('span',{className:'pt-label'},shortLabel(group))),
+          icon('chevron_right',14,{style:{flexShrink:0,opacity:.55,color:'var(--muted-foreground)'}})),
+        renderBuckets(ordered,`agy-overview-quota-bucket-${idx}`)));
+      if(codexBuckets.length){
+        const codexTone=codexBuckets.some(b=>b.tone==='critical')?'critical':codexBuckets.some(b=>b.tone==='warning')?'warning':'ok';
+        children.push(h('div',{key:'codex',className:'pt-ov-quota-card pt-ov-codex-quota','data-testid':'agy-overview-quota-codex'},
+          h('div',{className:'pt-ov-quota-head'},
+            h('span',{className:'pt-ov-quota-title'},
+              h('span',{className:'pt-ov-quota-dot','data-tone':codexTone,'aria-hidden':true}),
+              h('span',{className:'pt-label'},'Codex'))),
+          renderBuckets(codexBuckets,'agy-overview-quota-codex')));
+      }
+      const refreshAction=h('button',{
+        type:'button',
+        className:'pt-ov-quota-refresh',
+        disabled:refreshing,
+        'aria-label':text('同步本地与 agy-route 额度','Sync local & agy-route quota'),
+        'data-pt-tip':text('同步本地与 agy-route 额度','Sync local & agy-route quota'),
+        'data-pt-tip-place':'left',
+        'data-testid':'agy-overview-quota-refresh',
+        onClick:doRefresh
+      },icon('refresh',14,{className:refreshing?'animate-spin':''}));
       return renderOverviewSection({
         testId:'agy-overview-quota',
         toggleTestId:'agy-overview-quota-toggle',
@@ -1726,6 +1859,8 @@
         badgeTone,
         open,
         onToggle:()=>{setOpen(prev=>{const next=!prev;writeOvOpen('quota',next);return next;});},
+        action:refreshAction,
+        feedback:refreshErr?h('div',{role:'alert',className:'pt-ov-quota-err','data-testid':'agy-overview-quota-error'},refreshErr):null,
         bodyClass:'pt-ov-quota-body',
         children
       });
@@ -4869,13 +5004,15 @@
       const opts=env.options();
       const H=helpers(),store=env.accounts?.(),cap=env.capabilities?.()||{},lang=opts.language;
       const [open,setOpen]=R.useState(false),[switchTarget,setSwitchTarget]=R.useState(null),[addOpen,setAddOpen]=R.useState(false),[busy,setBusy]=R.useState(false),[refreshing,setRefreshing]=R.useState(false),[error,setError]=R.useState(''),[notice,setNotice]=R.useState(''),[now,setNow]=R.useState(()=>Date.now()),[tierMode,setTierMode]=R.useState('paid');
-      R.useEffect(()=>{if(!open)return;setNow(Date.now());const timer=setInterval(()=>setNow(Date.now()),30000);return()=>clearInterval(timer);},[open]);
+      R.useEffect(()=>{if(!open)return;setNow(Date.now());void env.syncLocalAndHostQuota?.().catch?.(()=>{});const timer=setInterval(()=>setNow(Date.now()),30000);return()=>clearInterval(timer);},[open]);
       if(!opts.multiAccount||!H)return null;
       const isRemoteSsh=Boolean(store?.isRemoteSsh||env.isRemoteSsh?.());
       const isAgManaged=Boolean(store?.agSwitchManaged&&!isRemoteSsh);
       const sshHost=typeof store?.sshHost==='string'?store.sshHost:'';
       const sshReadOnly=Boolean(isRemoteSsh&&(store?.sshManaged===false||(store?.sshManaged!==true&&store?.vaultSupported===false)));
       const liveGroups=normalizeLiveGroups(env.account?.()?.groups);
+      const liveFetchedAt=Number(env.accountFetchedAt?.())||0;
+      const liveSource=String(env.accountSource?.()||'');
       const accounts=Array.isArray(store?.accounts)?store.accounts:[];
       const capEmail=String(cap.email||'').trim().toLowerCase();
       const active=H.resolveCurrentAccount?H.resolveCurrentAccount(store,cap):resolveEffectiveActiveAccount(store,cap,{fallbackFirst:false}).active;
@@ -4919,7 +5056,7 @@
               healthyUltraCount>0&&h('button',{type:'button','aria-pressed':effectiveTierMode==='ultra','data-pt-tip':text('仅显示健康 Ultra 账号','Healthy Ultra only'),onClick:()=>{setTierMode('ultra');}},'Ultra'),
               healthyFreeCount>0&&h('button',{type:'button','aria-pressed':effectiveTierMode==='free','data-pt-tip':text('查看健康 Free 账号','Healthy Free only'),onClick:()=>{setTierMode('free');}},'Free')),
             isRemoteSsh&&h('span',{className:'pt-acct-pill','data-testid':'agy-popover-ssh-badge',style:{fontSize:10,maxWidth:150,overflow:'hidden',textOverflow:'ellipsis'}},sshHost?`SSH: ${sshHost}`:'SSH')),
-          h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-6 w-6 rounded-md',disabled:refreshing||busy,tooltip:text('刷新当前账号额度','Refresh current account quota'),'aria-label':text('刷新当前账号额度','Refresh current account quota'),'data-testid':'agy-popover-refresh-quotas',onClick:()=>{void doRefreshActive();}},
+          h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-6 w-6 rounded-md',disabled:refreshing||busy,tooltip:text('同步本地与 agy-route 额度','Sync local & agy-route quota'),'aria-label':text('同步本地与 agy-route 额度','Sync local & agy-route quota'),'data-testid':'agy-popover-refresh-quotas',onClick:()=>{void doRefreshActive();}},
             icon('refresh',14,{className:refreshing?'animate-spin':''}))),
         sshReadOnly&&store?.vaultReason&&h('div',{className:'pt-acct-warn-box',role:'status','data-testid':'agy-popover-ssh-readonly',style:{margin:'4px 6px',fontSize:11,padding:'6px 8px'}},icon('info',14,{style:{flexShrink:0,marginTop:1,color:'var(--primary)'}}),h('span',null,store.vaultReason)),
         !sshReadOnly&&!store?.switchPending&&mismatch&&h('div',{className:'pt-acct-warn-box',role:'status','data-testid':'agy-popover-credential-mismatch',style:{margin:'4px 6px',fontSize:11,padding:'6px 8px'}},icon('warning',14,{style:{flexShrink:0,marginTop:1,color:'var(--warning)'}}),h('span',null,credentialMismatchBannerText(store,mismatch))),
@@ -4928,8 +5065,11 @@
         rawDisplayList.length>0&&displayList.length===0&&h('div',{className:'pt-muted',style:{fontSize:11.5,textAlign:'center',padding:'14px 8px'}},effectiveTierMode==='pro'?text('暂无健康 Pro 账号','No healthy Pro accounts'):effectiveTierMode==='ultra'?text('暂无健康 Ultra 账号','No healthy Ultra accounts'):effectiveTierMode==='free'?text('暂无健康 Free 账号','No healthy Free accounts'):text('暂无健康 Ultra / Pro 账号','No healthy Ultra / Pro accounts')),
         displayList.length>0&&h('div',{className:'pt-acct-pop-list'},...displayList.map(acct=>{
           const isActive=acct===active;
-          const effectiveAcct=fuseActiveAccount(acct,isActive,liveGroups,capEmail);
-          const acctSummary=H.summarizeAccountQuota(effectiveAcct,now,{isActive,syncedAtMs:isActive?(env.accountFetchedAt?.()||acct.syncedAtMs):acct.syncedAtMs}),name=displayAccountName(acct),needsRelogin=!isAgManaged&&(!isActive||canReselect)&&!sshReadOnly&&(acct.hasCredential===false||(isActive&&!savedActive)),isBlocked=Boolean(isAgManaged&&!isActive&&acct.switchBlocked),isDisabled=Boolean(acct.disabled||isBlocked||(!isActive&&sshReadOnly));
+          const acctSyncedAt=Number(acct.syncedAtMs)||0;
+          const hostWins=Boolean(isActive&&acct.groups?.length&&(liveSource==='agy-route'||(acctSyncedAt>0&&acctSyncedAt>=liveFetchedAt)));
+          const effectiveAcct=fuseActiveAccount(acct,isActive,liveGroups,capEmail,{liveFetchedAt,liveSource});
+          const effectiveSyncedAt=isActive?(hostWins?acctSyncedAt:(liveFetchedAt||acctSyncedAt)):acctSyncedAt;
+          const acctSummary=H.summarizeAccountQuota(effectiveAcct,now,{isActive,syncedAtMs:effectiveSyncedAt}),name=displayAccountName(acct),needsRelogin=!isAgManaged&&(!isActive||canReselect)&&!sshReadOnly&&(acct.hasCredential===false||(isActive&&!savedActive)),isBlocked=Boolean(isAgManaged&&!isActive&&acct.switchBlocked),isDisabled=Boolean(acct.disabled||isBlocked||(!isActive&&sshReadOnly));
           const proxyTip=acct.proxyName?`${acct.proxyName}${acct.proxyPort?` (127.0.0.1:${acct.proxyPort})`:''}${acct.egressIp?` · ${acct.egressIp}`:''}`:'';
           return h('button',{key:acct.id,type:'button',disabled:isDisabled,className:'pt-acct-pop-item','data-active':isActive?'true':undefined,'data-disabled':isDisabled?'true':undefined,'data-testid':`agy-account-row-${acct.id}`,'data-pt-tip':acct.issueSummary||proxyTip||undefined,onClick:()=>{if(isDisabled)return;if(isActive&&!canReselect){setOpen(false);return;}setOpen(false);setError('');if(needsRelogin){setAddOpen(true);return;}setSwitchTarget(acct);}},
             h('div',{className:'pt-row',style:{gap:8,flexWrap:'nowrap'}},
@@ -4941,17 +5081,50 @@
               h('div',{style:{display:'flex',alignItems:'center',gap:4,flexShrink:0}},
                 acct.issueBadge?h('span',{className:'pt-acct-pill','data-tone':acct.hasIdeIssue?'critical':'warning',style:{fontSize:10}},acct.issueBadge):needsRelogin?h('span',{className:'pt-acct-pill','data-tone':'warning',style:{fontSize:10}},text('需重新登录','Re-login')):isActive&&canReselect?h('span',{className:'pt-acct-pill','data-tone':'warning',style:{fontSize:10}},text('重新应用','Reapply')):isActive?icon(mismatch?'person':'check_circle',16,{style:{color:'var(--primary)'}}):acct.disabled?h('span',{className:'pt-acct-pill','data-tone':'critical',style:{fontSize:10}},text('已禁用','Disabled')):null)),
             acctSummary.groups.length>0&&h('div',{className:'pt-acct-mini-grid'},...acctSummary.groups.map(g=>{
-              const b=g.buckets.find(item=>item.window===winMode)||g.buckets[0],pct=b?.effectiveFraction==null?null:Math.round(b.effectiveFraction*100);
-              const winTag=b?.window==='weekly'?text('周','7d'):'5h';
-              const hint=groupQuotaHint(g,b,winMode);
-              return h('div',{key:g.key,className:'pt-acct-mini-group','data-pt-tip':hint.tip,'data-estimated':b?.isReset?'true':undefined,'data-weekly-risk':hint.weeklyTight?hint.displayTone:undefined},
+              const b5=g.buckets.find(item=>item.window==='5h')||null;
+              const bw=g.buckets.find(item=>item.window==='weekly')||null;
+              const orderedBuckets=(winMode==='weekly'?[bw,b5]:[b5,bw]).filter(Boolean);
+              const fallbackBuckets=orderedBuckets.length?orderedBuckets:g.buckets;
+              const groupWorstTone=fallbackBuckets.some(x=>x.tone==='critical')?'critical':fallbackBuckets.some(x=>x.tone==='warning')?'warning':'ok';
+              return h('div',{key:g.key,className:'pt-acct-mini-group','data-testid':`agy-account-quota-group-${acct.id}-${g.key}`,'data-weekly-risk':bw&&!bw.isReset&&(bw.tone==='critical'||bw.tone==='warning')?bw.tone:undefined},
                 h('div',{className:'pt-acct-mini-head'},
-                  h('span',{className:'pt-acct-mini-name'},h('span',null,compactGroupName(g)),h('span',{className:'pt-acct-win-tag'},winTag)),
-                  h('span',{className:'tabular-nums',style:{flexShrink:0,color:hint.displayTone==='critical'?'var(--error)':hint.displayTone==='warning'?'var(--warning)':'var(--foreground)'}},pct==null?'-':`${b?.isReset?'≈':''}${pct}%`)),
-                h('span',{className:'pt-acct-mini-bar'},h('span',{className:'pt-acct-mini-fill',style:{width:`${pct??0}%`,background:bucketToneColor(hint.displayTone)}})));
+                  h('span',{className:'pt-acct-mini-name'},h('span',null,compactGroupName(g))),
+                  groupWorstTone!=='ok'&&h('span',{className:'pt-ov-quota-dot','data-tone':groupWorstTone,'aria-hidden':true})),
+                h('div',{className:'pt-acct-mini-buckets'},...fallbackBuckets.map(b=>{
+                  const pct=b?.effectiveFraction==null?null:Math.round(b.effectiveFraction*100);
+                  const isWeekly=b?.window==='weekly';
+                  const winLabel=isWeekly?text('周额','Weekly'):'5H';
+                  const isFocused=b?.window===winMode;
+                  const resetInline=typeof H?.formatInlineQuotaReset==='function'
+                    ?H.formatInlineQuotaReset(b?.resetTimeMs,now,lang,{compact:true,isReset:Boolean(b?.isReset),showResetWhenPast:pct!=null&&pct<100})
+                    :(b?.isReset?text('已重置','Reset'):(b?.resetTimeMs&&H?.formatCompactCountdown?H.formatCompactCountdown(b.resetTimeMs,now):''));
+                  const resetTip=b?.isReset
+                    ?text('按上次记录的重置窗口本地推算（非实时）','Estimated locally from last recorded reset window')
+                    :(b?.resetTimeMs&&H?.formatResetCountdown?H.formatResetCountdown(b.resetTimeMs,now,lang):undefined);
+                  const pctColor=b?.tone==='critical'?'var(--error)':b?.tone==='warning'?'var(--warning)':'var(--foreground)';
+                  return h('div',{
+                    key:b.bucketId||b.window,
+                    className:'pt-acct-mini-bucket',
+                    'data-window':b.window,
+                    'data-focus':isFocused?'true':undefined,
+                    'data-estimated':b?.isReset?'true':undefined,
+                    'data-testid':`agy-account-quota-bucket-${acct.id}-${g.key}-${b.window}`,
+                    'data-pt-tip':resetTip
+                  },
+                    h('div',{className:'pt-acct-mini-brow'},
+                      h('span',{className:'pt-acct-mini-win'},winLabel),
+                      h('span',{className:'pt-acct-mini-meta'},
+                        resetInline&&h('span',{className:'pt-acct-mini-reset','data-testid':`agy-account-quota-reset-${acct.id}-${g.key}-${b.window}`},resetInline),
+                        h('span',{className:'pt-acct-mini-pct tabular-nums',style:{color:pctColor}},pct==null?'-':`${b?.isReset?'≈':''}${pct}%`))),
+                    h('span',{className:'pt-acct-mini-bar'},h('span',{className:'pt-acct-mini-fill',style:{width:`${pct??0}%`,background:bucketToneColor(b?.tone||'ok')}})));
+                })));
             })),
-            (!isActive||mismatch)&&acct.syncedAtMs&&h('div',{className:'pt-row pt-muted',style:{fontSize:11}},
-              h('span',null,`${text('更新于 ','Updated ')}${H.formatRelativeTime(acct.syncedAtMs,now,lang)}`)));
+            (isActive&&!mismatch&&effectiveSyncedAt>0)
+              ?h('div',{className:'pt-row pt-muted',style:{fontSize:11},'data-testid':`agy-account-quota-source-${acct.id}`,'data-source':hostWins?'agy-route':'local'},
+                  h('span',null,`${hostWins?text('agy-route 同步 · ','Synced from agy-route · '):text('本机实时 · ','Local live · ')}${H.formatRelativeTime(effectiveSyncedAt,now,lang)}`))
+              :((!isActive||mismatch)&&acct.syncedAtMs&&h('div',{className:'pt-row pt-muted',style:{fontSize:11}},
+                  h('span',null,`${text('更新于 ','Updated ')}${H.formatRelativeTime(acct.syncedAtMs,now,lang)}`)))
+            );
         })),
         h('div',{className:'pt-acct-pop-foot'},
           !sshReadOnly&&(isAgManaged
@@ -4970,8 +5143,8 @@
         icon('unfold_more',15,{style:{flexShrink:0,color:'var(--muted-foreground)'}}));
       return h(R.Fragment,null,
         typeof HC==='function'
-          ?h(HC,{open,onOpenChange:next=>{setOpen(next);if(!next)setError('');},placement:'top-start',disableMobileSheet:true},h(IC,{asChild:true},triggerButton),h(JC,{className:'!w-80 pt-popover-card','data-testid':'agy-account-popover','aria-label':text('账号与设置','Account & settings'),role:'dialog'},listContent))
-          :h('div',{style:{position:'relative'}},triggerButton,open&&h('div',{className:'pt-popover-card','data-side':'top','data-testid':'agy-account-popover',role:'dialog',style:{position:'absolute',bottom:'100%',left:0,width:312,marginBottom:6,zIndex:50,border:'1px solid var(--border)',borderRadius:12,background:'var(--card)',padding:6,boxShadow:'0 10px 24px rgba(0,0,0,.18)'}},listContent)),
+          ?h(HC,{open,onOpenChange:next=>{setOpen(next);if(!next)setError('');},placement:'top-start',disableMobileSheet:true},h(IC,{asChild:true},triggerButton),h(JC,{className:'!w-[344px] max-w-[calc(100vw-24px)] pt-popover-card','data-testid':'agy-account-popover','aria-label':text('账号与设置','Account & settings'),role:'dialog'},listContent))
+          :h('div',{style:{position:'relative'}},triggerButton,open&&h('div',{className:'pt-popover-card','data-side':'top','data-testid':'agy-account-popover',role:'dialog',style:{position:'absolute',bottom:'100%',left:0,width:344,maxWidth:'calc(100vw - 24px)',marginBottom:6,zIndex:50,border:'1px solid var(--border)',borderRadius:12,background:'var(--card)',padding:6,boxShadow:'0 10px 24px rgba(0,0,0,.18)'}},listContent)),
         h(SwitchConfirmModal,{target:switchTarget,active,runningTurn:!!env.isTurnRunning?.(),busy,error,isRemoteSsh,sshHost,onConfirm:()=>{void doSwitch();},onCancel:()=>{setSwitchTarget(null);setError('');}}),
         h(AddAccountModal,{open:addOpen,runningTurn:!!env.isTurnRunning?.(),busy,error,isRemoteSsh,sshHost,onSubmit:alias=>{void doAdd(alias);},onClose:()=>{setAddOpen(false);setError('');}}));
     }
@@ -4995,6 +5168,8 @@
       const canReselect=Boolean(mismatch&&!store?.switchPending&&!sshReadOnly);
       const groups=env.account()?.groups||[];
       const liveGroups=normalizeLiveGroups(groups);
+      const liveFetchedAt=Number(env.accountFetchedAt?.())||0;
+      const liveSource=String(env.accountSource?.()||'');
       const canReorder=!query.trim()&&tierFilter==='all'&&accounts.length>1&&!editingId;
       const doSwitch=async()=>{if(!switchTarget||busy)return;setBusy(true);setError('');setNotice('');try{const res=await env.switchAccount?.(switchTarget.id);setSwitchTarget(null);if(res?.manualReconnectRequired){setNotice(text('远端账号凭据已切换，请重新连接或重开当前 SSH 窗口生效。','Remote credentials switched. Please reconnect or reopen this SSH window to apply.'));}else if(res?.manualRestartRequired){setNotice(text('账号凭据已切换，请手动重启 Antigravity 生效。','Credentials switched. Please restart Antigravity manually to apply.'));}}catch(e){setError(e.message);}finally{setBusy(false);}};
       const doAdd=async alias=>{if(busy)return;setBusy(true);setError('');setNotice('');try{const res=await env.startAddAccount?.(alias);setAddOpen(false);if(res?.manualReconnectRequired){setNotice(text('新远端账号凭据已保存，请重新连接或重开当前 SSH 窗口生效。','New remote account credential saved. Please reconnect or reopen this SSH window to apply.'));}else if(res?.manualRestartRequired){setNotice(text('新账号凭据已保存，请手动重启 Antigravity 以避免旧账号后台刷新导致自动回退。','New account credential saved. Please restart Antigravity manually to prevent reverting to the previous account.'));}}catch(e){setError(e.message);}finally{setBusy(false);}};
@@ -5117,7 +5292,7 @@
                       h('th',null,text('最后使用','Last used')),
                       h('th',{style:{textAlign:'right'}},text('操作','Actions')))),
                     h('tbody',null,...filtered.map(acct=>{
-                      const isActive=acct===activeAcct,effectiveAcct=fuseActiveAccount(acct,isActive,liveGroups,capEmail),summary=H.summarizeAccountQuota(effectiveAcct,now,{isActive,syncedAtMs:isActive?(env.accountFetchedAt?.()||acct.syncedAtMs):acct.syncedAtMs}),editing=editingId===acct.id,lu=formatLastUsed(acct.lastUsedAtMs||acct.syncedAtMs),needsRelogin=(!isActive||canReselect)&&acct.hasCredential===false;
+                      const isActive=acct===activeAcct,effectiveAcct=fuseActiveAccount(acct,isActive,liveGroups,capEmail,{liveFetchedAt,liveSource}),summary=H.summarizeAccountQuota(effectiveAcct,now,{isActive,syncedAtMs:isActive?(Math.max(liveFetchedAt,Number(acct.syncedAtMs)||0)||acct.syncedAtMs):acct.syncedAtMs}),editing=editingId===acct.id,lu=formatLastUsed(acct.lastUsedAtMs||acct.syncedAtMs),needsRelogin=(!isActive||canReselect)&&acct.hasCredential===false;
                       return h('tr',{
                         key:acct.id,
                         draggable:canReorder,
@@ -5168,7 +5343,7 @@
                         h('td',null,isActive?h('div',{className:'pt-muted'},mismatch?text('窗口账号','Window account'):text('当前使用','Active'),mismatch&&acct.syncedAtMs&&h('div',{style:{fontSize:11}},text('更新于 ','Updated ')+H.formatRelativeTime(acct.syncedAtMs,now,lang))):lu==='-'?'-':h('div',null,h('div',null,lu.date),h('div',{className:'pt-muted',style:{fontSize:11}},lu.clock))),
                         h('td',{style:{textAlign:'right'}},h('div',{style:{display:'inline-flex',alignItems:'center',gap:1}},
                           switchButton(acct,isActive,needsRelogin),
-                          (isActive||(isAgManaged&&!acct.disabled&&!acct.proxyIssue))&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy||!!busyAction,tooltip:isAgManaged?text('经专属出口刷新该账号额度','Refresh quota via bound proxy'):text('刷新当前账号额度','Refresh current account quota'),'aria-label':text('刷新额度','Refresh quota'),'data-testid':`agy-refresh-quota-${acct.id}`,onClick:()=>{void doRefreshQuotas(acct.id);}},icon('refresh',14,{className:busyAction===`quota:${acct.id}`?'animate-spin':''})),
+                          (isActive||(isAgManaged&&!acct.disabled&&!acct.proxyIssue))&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy||!!busyAction,tooltip:text('同步本地与 agy-route 额度','Sync local & agy-route quota'),'aria-label':text('同步本地与 agy-route 额度','Sync local & agy-route quota'),'data-testid':`agy-refresh-quota-${acct.id}`,onClick:()=>{void doRefreshQuotas(acct.id);}},icon('refresh',14,{className:busyAction===`quota:${acct.id}`?'animate-spin':''})),
                           h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:text('编辑备注','Edit alias'),'aria-label':text('备注','Alias'),'data-testid':`agy-rename-account-${acct.id}`,onClick:()=>{setEditingId(acct.id);setEditingAlias(acct.alias||'');}},icon('edit',15)),
                           !isActive&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:acct.disabled?text('启用账号','Enable account'):text('禁用账号','Disable account'),'aria-label':acct.disabled?text('启用','Enable'):text('禁用','Disable'),'data-testid':`agy-toggle-account-${acct.id}`,onClick:()=>{void doToggleDisabled(acct);}},icon(acct.disabled?'check_circle':'block',15)),
                           !isActive&&!isAgManaged&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:t('移除'),'aria-label':t('移除'),'data-testid':`agy-remove-account-${acct.id}`,onClick:()=>{void doRemove(acct.id);}},icon('delete',15)))));
@@ -5176,7 +5351,7 @@
                   !filtered.length&&h('div',{className:'p-6 text-center pt-muted'},text('没有匹配的账号','No matching accounts')))
               :h('div',{className:'pt-acct-cards','data-testid':'agy-accounts-cards'},
                   ...filtered.map(acct=>{
-                    const isActive=acct===activeAcct,effectiveAcct=fuseActiveAccount(acct,isActive,liveGroups,capEmail),summary=H.summarizeAccountQuota(effectiveAcct,now,{isActive,syncedAtMs:isActive?(env.accountFetchedAt?.()||acct.syncedAtMs):acct.syncedAtMs}),editing=editingId===acct.id,needsRelogin=(!isActive||canReselect)&&acct.hasCredential===false;
+                    const isActive=acct===activeAcct,effectiveAcct=fuseActiveAccount(acct,isActive,liveGroups,capEmail,{liveFetchedAt,liveSource}),summary=H.summarizeAccountQuota(effectiveAcct,now,{isActive,syncedAtMs:isActive?(Math.max(liveFetchedAt,Number(acct.syncedAtMs)||0)||acct.syncedAtMs):acct.syncedAtMs}),editing=editingId===acct.id,needsRelogin=(!isActive||canReselect)&&acct.hasCredential===false;
                     return h('article',{
                       key:acct.id,
                       draggable:canReorder,
@@ -5214,7 +5389,7 @@
                                   h('div',{className:'pt-muted pt-label',style:{marginTop:2}},acct.egressIp?`${acct.email} · ${acct.egressIp}`:acct.email))),
                           !editing&&h('div',{style:{display:'flex',alignItems:'center',gap:2,flexShrink:0}},
                             switchButton(acct,isActive,needsRelogin),
-                            (isActive||(isAgManaged&&!acct.disabled&&!acct.proxyIssue))&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy||!!busyAction,tooltip:isAgManaged?text('经专属出口刷新该账号额度','Refresh quota via bound proxy'):text('刷新当前账号额度','Refresh current account quota'),'aria-label':text('刷新额度','Refresh quota'),'data-testid':`agy-refresh-quota-${acct.id}`,onClick:()=>{void doRefreshQuotas(acct.id);}},icon('refresh',15,{className:busyAction===`quota:${acct.id}`?'animate-spin':''})),
+                            (isActive||(isAgManaged&&!acct.disabled&&!acct.proxyIssue))&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy||!!busyAction,tooltip:text('同步本地与 agy-route 额度','Sync local & agy-route quota'),'aria-label':text('同步本地与 agy-route 额度','Sync local & agy-route quota'),'data-testid':`agy-refresh-quota-${acct.id}`,onClick:()=>{void doRefreshQuotas(acct.id);}},icon('refresh',15,{className:busyAction===`quota:${acct.id}`?'animate-spin':''})),
                             h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:text('编辑备注','Edit alias'),'aria-label':text('备注','Alias'),'data-testid':`agy-rename-account-${acct.id}`,onClick:()=>{setEditingId(acct.id);setEditingAlias(acct.alias||'');}},icon('edit',15)),
                             !isActive&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:acct.disabled?text('启用账号','Enable account'):text('禁用账号','Disable account'),'aria-label':acct.disabled?text('启用','Enable'):text('禁用','Disable'),'data-testid':`agy-toggle-account-${acct.id}`,onClick:()=>{void doToggleDisabled(acct);}},icon(acct.disabled?'check_circle':'block',15)),
                             !isActive&&!isAgManaged&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:t('移除'),'aria-label':t('移除'),'data-testid':`agy-remove-account-${acct.id}`,onClick:()=>{void doRemove(acct.id);}},icon('delete',15)))),

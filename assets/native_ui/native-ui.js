@@ -522,7 +522,7 @@
       .agy-overview-pin-btn[aria-pressed="true"]:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)!important;opacity:1!important}
       .agy-overview-pin-btn svg{width:13px;height:13px;display:block;flex-shrink:0;transition:transform 140ms ease}
       @media(prefers-reduced-motion:reduce){.agy-overview-pin-btn,.agy-overview-pin-btn svg{transition:none}}
-      [data-testid="agy-composer-quota-popover"]{width:268px!important}
+      [data-testid="agy-composer-quota-popover"]{width:284px!important;max-width:calc(100vw - 24px)!important}
       html[data-agy-account-switcher] [data-testid="settings-button"]{display:none!important}
       html[data-agy-user-bubble] [data-testid="user-input-step"] .agy-user-bubble-frame{background:color-mix(in srgb,var(--agy-bubble-tint,var(--primary)) var(--agy-bubble-border,36%),var(--border))!important}
       html[data-agy-user-bubble] [data-testid="user-input-step"] [data-testid="user-message-bubble"]{background:color-mix(in srgb,var(--agy-bubble-tint,var(--primary)) var(--agy-bubble-bg,20%),var(--card))!important}
@@ -1216,16 +1216,16 @@
         mount();
         if (wasMulti !== Boolean(options.multiAccount)) {
           quotaSnapshot = null;
-          if (options.multiAccount) void loadAccounts().catch(() => {});
-          if (options.enabled) void refreshAccount(true, { forceSource: 'account-change' }).catch(() => {});
+          if (options.multiAccount) void loadAccounts({ force: true }).catch(() => {});
+          if (options.enabled) void refreshAccount(false, { allowAutoSwitch: false }).catch(() => {});
         } else if (patch && (patch.composerQuota || patch.composerQuotaHalo || patch.overviewQuota) && !currentQuota() && options.enabled) {
-          void refreshAccount(false).catch(() => {});
+          void refreshAccount(false, { allowAutoSwitch: false }).catch(() => {});
         }
         if (syncPatch) {
           void loadDashboard(true, { refreshQuota: false }).catch(() => {});
         }
         if (pricingPatch || sharedQuotaPatch) {
-          if (pricingPatch) void loadDashboard(false, { refreshQuota: needsBackgroundQuotaSync() }).catch(() => {});
+          if (pricingPatch) void loadDashboard(false, { refreshQuota: false }).catch(() => {});
           void observeQuota(currentQuota()).catch(() => {});
           if (pricingPatch) void refresh();
         }
@@ -1574,6 +1574,15 @@
         }
       }).catch(() => {});
     };
+    globalThis.__agyPowertoolsNotifyAccountsUpdated = () => {
+      if (disposed) return;
+      void loadAccounts({ force: true }).then(() => {
+        if (disposed) return;
+        sidebarMonitor?.sync?.();
+        mount();
+        emit();
+      }).catch(() => {});
+    };
     const refreshCodexQuota = (force = false) => {
       if (!codexQuotaEnabled()) return;
       void request('codexQuota.read', { force }, 20000).then(reply => setCodexQuota(reply?.codexQuota ?? null)).catch(() => {});
@@ -1682,21 +1691,27 @@
       } catch {}
     }
     let loadingAccount = null;
-    const ACCOUNT_POLL_MS = 60000;
-    const ACCOUNT_FAIL_BACKOFF_MS = 10000;
-    const TURN_FINISH_PASSIVE_MIN_GAP_MS = 15000;
-    const MANUAL_FORCE_COOLDOWN_MS = 30000;
-    const AUTO_SWITCH_FORCE_COOLDOWN_MS = 15000;
-    let lastManualForceAt = -Infinity, lastAutoSwitchForceAt = -Infinity;
+    let pendingAccountsReload = false;
+    let lastLocalQuotaFetchedAt = 0, lastSyncedHostQuotaSig = '', lastSyncedHostQuotaAt = 0, syncingHostQuotaSig = '';
+    // Strictly passive: never trigger background proactive quota RPC polling.
     function needsBackgroundQuotaSync() {
-      if (!options.enabled) return false;
-      const managementOpen = location.pathname === '/powertools';
-      const quickPanelOpen = options.titlebarQuickPanel && Boolean(document.querySelector('[data-testid="agy-titlebar-quick-trigger"][aria-expanded="true"]'));
-      return Boolean(options.composerQuota || options.composerQuotaHalo || options.overviewQuota ||
-        (options.multiAccount && options.autoSwitchAccount) || managementOpen || quickPanelOpen);
+      return false;
     }
-    const toResetMs = ts => ts && ts.seconds != null ? Number(ts.seconds) * 1000 + Math.floor((Number(ts.nanos) || 0) / 1e6) : null;
+    const toResetMs = ts => {
+      if (typeof globalThis.__agyAccounts?.parseQuotaResetMs === 'function') {
+        return globalThis.__agyAccounts.parseQuotaResetMs(ts);
+      }
+      if (typeof ts === 'number') return Number.isFinite(ts) ? (ts > 1e8 && ts < 1e11 ? Math.round(ts * 1000) : ts) : null;
+      if (typeof ts === 'string') { const ms = Date.parse(ts); return Number.isFinite(ms) ? ms : null; }
+      return ts && ts.seconds != null ? Number(ts.seconds) * 1000 + Math.floor((Number(ts.nanos) || 0) / 1e6) : null;
+    };
     const quotaEmail = value => String(value || '').trim().toLowerCase();
+    const resolveLiveAccountEmail = (cap = null) => {
+      const capEm = quotaEmail((cap && cap.email) || adapter.capabilities?.()?.email);
+      if (capEm) return capEm;
+      const activeAcc = accountsState?.accounts?.find(a => a.id === accountsState?.activeId);
+      return quotaEmail(activeAcc?.email || accountsState?.activeEmail || '');
+    };
     const accountScope = store => store?.isRemoteSsh ? 'ssh:' + (store.sshHost || '') : 'local';
     function windowAccounts() {
       if (!accountsState) return accountsState;
@@ -1735,6 +1750,7 @@
       }
       accountsState = {
         activeId: res.activeId,
+        ...(typeof res.activeEmail === 'string' && res.activeEmail.trim() ? { activeEmail: res.activeEmail.trim() } : {}),
         accounts: res.accounts,
         vaultSupported: res.vaultSupported,
         ...(res.agSwitchManaged ? { agSwitchManaged: true } : {}),
@@ -1751,10 +1767,14 @@
       };
     };
     function serializeQuotaGroups(rawGroups) {
+      if (typeof globalThis.__agyAccounts?.normalizeQuotaSummaryPayload === 'function') {
+        const normalized = globalThis.__agyAccounts.normalizeQuotaSummaryPayload({ groups: rawGroups });
+        if (normalized && Array.isArray(normalized.groups)) return normalized.groups;
+      }
       return (Array.isArray(rawGroups) ? rawGroups : [])
         .filter(g => g && typeof g === 'object')
         .map(g => ({
-          displayName: typeof g.displayName === 'string' ? g.displayName : '',
+          displayName: typeof g.displayName === 'string' ? g.displayName : String(g.groupKey || g.groupId || g.name || ''),
           ...(typeof g.description === 'string' && g.description.trim() ? { description: g.description.trim() } : {}),
           buckets: (Array.isArray(g.buckets) ? g.buckets : [])
             .filter(b => b && b.disabled !== true)
@@ -1763,17 +1783,33 @@
               const remainingFraction = typeof rawFrac === 'number' && Number.isFinite(rawFrac)
                 ? Math.max(0, Math.min(1, rawFrac))
                 : null;
-              const rawResetMs = toResetMs(b.resetTime) ?? (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null);
+              const rawResetMs = toResetMs(b.resetTime ?? b.resetTimeMs);
               const resetTimeMs = (remainingFraction != null && remainingFraction >= 1 && b.description === '') ? null : rawResetMs;
+              const win = typeof globalThis.__agyAccounts?.classifyQuotaWindow === 'function'
+                ? globalThis.__agyAccounts.classifyQuotaWindow(b)
+                : (b.window === 'weekly' || /weekly|7d|每周/i.test(`${b.windowName || ''} ${b.bucketId || ''}`) ? 'weekly' : '5h');
               return {
-                bucketId: String(b.bucketId || ''),
-                window: b.window === 'weekly' || /weekly/i.test(b.bucketId || '') ? 'weekly' : '5h',
+                bucketId: String(b.bucketId || b.id || win),
+                window: win,
                 remainingFraction,
                 resetTimeMs
               };
             })
         }));
     }
+    const quotaGroupsSig = groups => (Array.isArray(groups) ? groups : [])
+      .map(g => `${g?.displayName || ''}:${(g?.buckets || []).map(b => `${b?.window || ''}:${b?.remainingFraction != null ? Math.round(b.remainingFraction * 1000) : ''}:${b?.resetTimeMs ?? ''}`).join(',')}`)
+      .join('|');
+    const unwrapQuotaPayload = reply => {
+      if (!reply || typeof reply !== 'object') return null;
+      if (typeof globalThis.__agyAccounts?.normalizeQuotaSummaryPayload === 'function') {
+        const normalized = globalThis.__agyAccounts.normalizeQuotaSummaryPayload(reply);
+        if (normalized && normalized.groups.length) return normalized;
+      }
+      const base = reply.quotaSummary || reply.response?.quotaSummary || reply.response || reply;
+      if (!base || !Array.isArray(base.groups) || !base.groups.length) return null;
+      return { groups: serializeQuotaGroups(base.groups), readFailed: Boolean(base.readFailed), stale: Boolean(base.readFailed) };
+    };
     let pendingSwitchMismatchToast = null;
     const flushPendingSwitchMismatchToast = () => {
       if (!pendingSwitchMismatchToast || !notify) return;
@@ -1797,10 +1833,59 @@
       if (notify) notify(payload);
       else pendingSwitchMismatchToast = payload;
     };
+    function resolveActiveAccountRecord() {
+      const cap = adapter.capabilities?.() || {};
+      const accounts = Array.isArray(accountsState?.accounts) ? accountsState.accounts : [];
+      if (!accounts.length) return null;
+      const capEmail = quotaEmail(cap.email);
+      if (capEmail) {
+        const matched = accounts.find(a => quotaEmail(a?.email) === capEmail);
+        if (matched) return matched;
+      }
+      if (!accountsState?.switchPending && accountsState?.activeId) {
+        return accounts.find(a => a.id === accountsState.activeId) || null;
+      }
+      return null;
+    }
     function currentQuota() {
       if (!quotaSnapshot || switchingInProgress || (options.multiAccount && accountsState?.switchPending) ||
           quotaSnapshot.multiAccount !== Boolean(options.multiAccount) || quotaSnapshot.scope !== accountScope(accountsState)) return null;
-      return quotaSnapshot.email === quotaEmail(adapter.capabilities?.()?.email) ? quotaSnapshot : null;
+      const liveEmail = resolveLiveAccountEmail();
+      if (liveEmail && quotaSnapshot.email && quotaSnapshot.email !== liveEmail) return null;
+      return quotaSnapshot;
+    }
+    // Timestamp arbitration between agy-route desktop snapshots and passive local Antigravity state:
+    // whenever agy-route has a fresher syncedAtMs, immediately echo agy-route's groups instead of letting
+    // older passive local data clobber it.
+    function resolveEffectiveActiveQuota() {
+      if (switchingInProgress || (options.multiAccount && accountsState?.switchPending)) return null;
+      const localSnap = currentQuota();
+      const localGroups = Array.isArray(localSnap?.response?.groups) ? localSnap.response.groups : [];
+      const localFetchedAt = Number(localSnap?.fetchedAt) || 0;
+      const hostAcct = resolveActiveAccountRecord();
+      const hostGroups = hostAcct?.groups?.length ? serializeQuotaGroups(hostAcct.groups) : [];
+      const hostSyncedAt = Number(hostAcct?.syncedAtMs) || 0;
+      const activeEmail = resolveLiveAccountEmail() || quotaEmail(hostAcct?.email);
+
+      if (hostGroups.length > 0 && (!localGroups.length || hostSyncedAt >= localFetchedAt)) {
+        return {
+          response: { groups: hostGroups },
+          fetchedAt: hostSyncedAt,
+          email: activeEmail,
+          source: 'agy-route',
+          estimates: []
+        };
+      }
+      if (localGroups.length > 0) {
+        return {
+          response: localSnap.response,
+          fetchedAt: localFetchedAt,
+          email: localSnap.email || activeEmail,
+          source: 'local',
+          estimates: localSnap.estimates || []
+        };
+      }
+      return null;
     }
     function isCurrentQuotaOwner(snapshot) {
       const current = currentQuota();
@@ -1815,151 +1900,130 @@
         emit();
       }
     }
-    function refreshAccount(force = false, { allowAutoSwitch = true, forceSource = 'manual', preferredAutoSwitchGroup = '' } = {}){
-      if(disposed || switchingInProgress || (options.multiAccount && accountsState?.switchPending) || (typeof adapter.service !== 'function' && typeof adapter.retrieveUserQuotaSummary !== 'function' && typeof adapter.cloudCodeService !== 'function'))return Promise.resolve({ ok: false, skipped: true, synced: false, credentialMismatch: false });
-      if (options.multiAccount && !accountsState && loadingAccounts) {
-        return loadingAccounts.then(() => refreshAccount(force, { allowAutoSwitch, forceSource, preferredAutoSwitchGroup }));
+    function applyLivePushedQuota(liveEvent) {
+      if (disposed || switchingInProgress || (options.multiAccount && accountsState?.switchPending)) return;
+      if (!liveEvent || liveEvent.kind === 'auth-reset') {
+        quotaSnapshot = null;
+        lastLocalQuotaFetchedAt = 0;
+        lastAccountAt = 0;
+        lastSyncedHostQuotaSig = '';
+        syncingHostQuotaSig = '';
+        cancelAutoSwitch();
+        mount(); emit();
+        if (options.enabled && !liveEvent?.signedOut) {
+          void loadAccounts({ force: true }).catch(() => {});
+        }
+        return;
       }
-      const nowMs = Date.now();
-      const onCooldown = (forceSource === 'manual' && nowMs - lastManualForceAt < MANUAL_FORCE_COOLDOWN_MS) ||
-        (forceSource === 'auto-switch' && nowMs - lastAutoSwitchForceAt < AUTO_SWITCH_FORCE_COOLDOWN_MS);
-      const isForce = Boolean(force && !onCooldown);
-      if(loadingAccount && !isForce)return loadingAccount;
-      if (isForce && forceSource === 'manual') lastManualForceAt = nowMs;
-      if (isForce && forceSource === 'auto-switch') lastAutoSwitchForceAt = nowMs;
-      const seq = ++accountReqSeq;
+      const normalized = unwrapQuotaPayload(liveEvent);
+      if (!normalized || !normalized.groups.length) return;
+      const fetchedAt = Number.isFinite(liveEvent.fetchedAt) && liveEvent.fetchedAt > 0 ? liveEvent.fetchedAt : Date.now();
       const cap = adapter.capabilities?.() || {};
-      const email = quotaEmail(cap.email);
-      const multiAccount = Boolean(options.multiAccount);
-      let scope = accountsState ? accountScope(accountsState) : '';
-      const stale = () => seq !== accountReqSeq || disposed || switchingInProgress ||
-        (multiAccount && accountsState?.switchPending) ||
-        multiAccount !== Boolean(options.multiAccount) ||
-        (scope !== '' && scope !== accountScope(accountsState)) ||
-        email !== quotaEmail(adapter.capabilities?.()?.email);
-      const staleResult = { ok: false, stale: true, synced: false, credentialMismatch: false };
-      const reqPromise = Promise.resolve()
-        .then(() => {
-          let svc = null;
-          try { svc = typeof adapter.service === 'function' ? adapter.service() : null; } catch {}
-          if (typeof svc?.retrieveUserQuotaSummary === 'function') {
-            return svc.retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {});
+      const email = resolveLiveAccountEmail(cap);
+      if (quotaSnapshot && quotaSnapshot.email === email && lastLocalQuotaFetchedAt > 0 && fetchedAt < lastLocalQuotaFetchedAt) {
+        return;
+      }
+      lastLocalQuotaFetchedAt = Math.max(lastLocalQuotaFetchedAt, fetchedAt);
+      lastAccountAt = fetchedAt;
+      lastAccountFailAt = 0;
+      const snapshot = {
+        response: normalized,
+        fetchedAt,
+        email,
+        multiAccount: Boolean(options.multiAccount),
+        scope: accountScope(accountsState),
+        accountKey: email,
+        estimates: quotaSnapshot?.email === email ? (quotaSnapshot.estimates || []) : [],
+        stale: Boolean(liveEvent.stale || normalized.stale),
+        source: liveEvent.source || 'local-push'
+      };
+      quotaSnapshot = snapshot;
+      sidebarMonitor?.sync?.();
+      if (options.enabled && (options.composerQuota || options.accountSwitcher || options.overviewQuota)) {
+        if (isUserInteracting()) pendingDeferredMount = true;
+        else mount();
+      }
+      emit();
+      // Only push passive local quota back to agy-route if strictly newer than agy-route's own syncedAtMs,
+      // preventing stale passive Redux data from ever bouncing back over a fresher agy-route refresh.
+      const hostAcct = resolveActiveAccountRecord();
+      const hostSyncedAt = Number(hostAcct?.syncedAtMs) || 0;
+      const isStrictlyNewerThanHost = !hostSyncedAt || fetchedAt > hostSyncedAt;
+      const sig = `${email}|${quotaGroupsSig(normalized.groups)}`;
+      if (options.multiAccount && !switchingInProgress && isStrictlyNewerThanHost && sig !== syncingHostQuotaSig && sig !== lastSyncedHostQuotaSig) {
+        syncingHostQuotaSig = sig;
+        void request('accounts.syncActive', {
+          snapshot: {
+            email: cap.email || email,
+            name: cap.name || '',
+            avatarUrl: cap.avatarUrl || '',
+            tier: { id: cap.planId || '', name: cap.plan || '' },
+            groups: normalized.groups,
+            availableModels: Array.isArray(cap.models) ? cap.models.map(m => m?.modelId || m?.label || '').filter(Boolean) : []
           }
-          if (typeof adapter.retrieveUserQuotaSummary === 'function') {
-            return adapter.retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {});
-          }
-          const ccs = typeof adapter.cloudCodeService === 'function' ? adapter.cloudCodeService() : null;
-          if (typeof ccs?.retrieveUserQuotaSummary === 'function') {
-            return ccs.retrieveUserQuotaSummary(Boolean(isForce));
-          }
-          const mqData = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all?.data;
-          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
-            return { response: mqData };
-          }
-          throw new Error('Antigravity quota service is unavailable');
-        })
-        .then(async reply => {
-          if (stale()) return staleResult;
-          const fetchedAt = Date.now();
-          const response = reply?.response || null;
-          const groups = serializeQuotaGroups(response?.groups);
-          let credentialMismatch = false;
-          let credentialMismatchInfo = null;
-          let pendingSwitchIgnored = false;
-          let synced = false;
-          let syncError = '';
-          let confirmedQuotaEmail = '';
-          if (multiAccount && email && !switchingInProgress) {
-            try {
-              const next = await request('accounts.syncActive', {
-                snapshot: {
-                  email: cap.email,
-                  name: cap.name || '',
-                  avatarUrl: cap.avatarUrl || '',
-                  tier: { id: cap.planId || '', name: cap.plan || '' },
-                  groups,
-                  availableModels: Array.isArray(cap.models) ? cap.models.map(m => m?.modelId || m?.label || '').filter(Boolean) : []
-                }
-              });
-              if (stale()) return staleResult;
-              notifySwitchMismatch(next);
-              if (next?.syncSkipped || next?.pendingSwitchIgnored) {
-                pendingSwitchIgnored = true;
-              }
-              if (typeof next?.confirmedQuotaEmail === 'string' && next.confirmedQuotaEmail) {
-                confirmedQuotaEmail = next.confirmedQuotaEmail;
-              }
-              if (next?.credentialMismatch) {
-                credentialMismatch = true;
-                credentialMismatchInfo = next.credentialMismatch;
-              } else if (next?.accounts && !pendingSwitchIgnored && next.canRecordQuota !== false && (!next.isRemoteSsh || next.sshHost || next.sshManaged === false)) {
-                synced = true;
-              }
-              if (next?.accounts && !switchingInProgress) {
-                applyAccountsSnapshot(next, { clearMismatch: synced });
-                if (scope === '') scope = accountScope(accountsState);
-                if (!synced) quotaSnapshot = null;
-                if (next.isRemoteSsh) mount();
-                emit();
-              }
-            } catch (err) {
-              syncError = err?.message || uiText('同步账号额度失败', 'Failed to sync account quota');
-            }
-          } else {
-            synced = !multiAccount;
-          }
-          if (stale()) return staleResult;
-          if (!synced) {
-            if (credentialMismatch) {
-              lastAccountAt = fetchedAt;
-              lastAccountFailAt = 0;
-            } else if (syncError) {
-              lastAccountFailAt = Date.now();
-            }
+        }).then(next => {
+          if (disposed || switchingInProgress || !next?.accounts) return;
+          notifySwitchMismatch(next);
+          if (next.credentialMismatch || next.syncSkipped || next.pendingSwitchIgnored) {
             quotaSnapshot = null;
-            cancelAutoSwitch();
-            sidebarMonitor?.sync?.();
-            mount(); emit();
-            return { ok: false, synced: false, skipped: pendingSwitchIgnored, syncError, credentialMismatch, credentialMismatchInfo };
+          } else if (next.canRecordQuota !== false) {
+            lastSyncedHostQuotaSig = sig;
+            lastSyncedHostQuotaAt = Date.now();
           }
-          lastAccountAt = fetchedAt;
-          lastAccountFailAt = 0;
-          const snapshot = { response, fetchedAt, email, multiAccount, scope: scope || accountScope(accountsState), accountKey: confirmedQuotaEmail || email, estimates: [] };
-          quotaSnapshot = snapshot;
-          sidebarMonitor?.sync?.();
-          if (options.enabled && options.composerQuota) {
-            if (isUserInteracting()) pendingDeferredMount = true;
-            else mount();
-          }
-          emit();
-          if (allowAutoSwitch && !pendingSwitchIgnored && options.enabled && options.multiAccount && options.autoSwitchAccount && (!isRemoteSshWindow() || accountsState?.sshManaged === true) && !switchingInProgress && seq === accountReqSeq) {
-            const scopedGroups = filterAutoSwitchGroups(groups, cap);
-            const depletedGroups = scopedGroups.filter(group => group.buckets.some(isDepleted));
-            const depletedGroup = (preferredAutoSwitchGroup && depletedGroups.find(group => autoSwitchGroupKey(group) === preferredAutoSwitchGroup)) || depletedGroups[0];
-            if (depletedGroup) {
-              const key = autoSwitchGroupKey(depletedGroup);
-              const depBucket = depletedGroup.buckets.find(isDepleted);
-              const snoozeKey = `${cap.email || ''}:${key}:${depBucket?.resetTimeMs || ''}`;
-              void maybeAutoSwitch(key, snoozeKey);
-            }
-          }
-          await observeQuota(snapshot).catch(() => null);
-          if (stale()) return staleResult;
-          return { ok: synced, synced, syncError, credentialMismatch: false, estimates: snapshot.estimates };
-        })
-        .catch(err => {
-          if (seq === accountReqSeq) lastAccountFailAt = Date.now();
-          throw err;
+          applyAccountsSnapshot(next, { clearMismatch: !next.credentialMismatch && !next.pendingSwitchIgnored });
+          mount(); emit();
+        }).catch(() => {}).finally(() => {
+          if (syncingHostQuotaSig === sig) syncingHostQuotaSig = '';
+        });
+      }
+    }
+    // Purely passive read-only inspection of current active account's local Redux / observed cache (ZERO RPC/network requests).
+    function refreshAccount(_force = false, { allowAutoSwitch = false } = {}) {
+      if (disposed || switchingInProgress || (options.multiAccount && accountsState?.switchPending)) {
+        return Promise.resolve({ ok: false, skipped: true, synced: false, credentialMismatch: false });
+      }
+      try {
+        const cached = typeof adapter.readCachedLocalQuota === 'function' ? adapter.readCachedLocalQuota() : null;
+        if (cached) applyLivePushedQuota({ kind: 'quota', ...cached });
+      } catch {}
+      const eff = resolveEffectiveActiveQuota();
+      if (allowAutoSwitch && eff?.response?.groups?.length && options.enabled && options.multiAccount && options.autoSwitchAccount && (!isRemoteSshWindow() || accountsState?.sshManaged === true) && !switchingInProgress) {
+        const cap = adapter.capabilities?.() || {};
+        const scopedGroups = filterAutoSwitchGroups(serializeQuotaGroups(eff.response.groups), cap);
+        const depletedGroup = scopedGroups.find(group => group.buckets.some(isDepleted));
+        if (depletedGroup) {
+          const key = autoSwitchGroupKey(depletedGroup);
+          const depBucket = depletedGroup.buckets.find(isDepleted);
+          const snoozeKey = `${cap.email || eff.email || ''}:${key}:${depBucket?.resetTimeMs || ''}`;
+          void maybeAutoSwitch(key, snoozeKey);
+        }
+      }
+      return Promise.resolve({
+        ok: Boolean(eff?.response?.groups?.length),
+        synced: true,
+        source: eff?.source || '',
+        credentialMismatch: false
+      });
+    }
+    function loadAccounts({ force = false } = {}){
+      if (loadingAccounts) {
+        if (force) pendingAccountsReload = true;
+        return loadingAccounts;
+      }
+      loadingAccounts = request('accounts.list')
+        .then(next => {
+          applyAccountsSnapshot(next);
+          if (next?.isRemoteSsh) mount();
+          mount(); emit();
+          return next;
         })
         .finally(() => {
-          if (loadingAccount === reqPromise) loadingAccount = null;
+          loadingAccounts = null;
+          if (pendingAccountsReload && !disposed) {
+            pendingAccountsReload = false;
+            void loadAccounts().catch(() => {});
+          }
         });
-      loadingAccount = reqPromise;
-      return reqPromise;
-    }
-    function loadAccounts(){
-      if(loadingAccounts)return loadingAccounts;
-      loadingAccounts=request('accounts.list').then(next=>{applyAccountsSnapshot(next);if(next?.isRemoteSsh)mount();emit();return next;}).finally(()=>{loadingAccounts=null;});
       return loadingAccounts;
     }
     const DRAFT_STORAGE_KEY = 'agy-powertools-pending-drafts';
@@ -2247,65 +2311,33 @@
       applyAccountsSnapshot(res, { preserveMismatch: true });
       mount();emit();return res;
     }
-    async function refreshAccountQuotas(accountId=''){
-      if (accountsState?.agSwitchManaged && accountId && accountId !== 'live-current') {
-        const res = await request('accounts.refreshLocalQuotas', { accountId }, 45000);
-        applyAccountsSnapshot(res);
-        mount();emit();
+    // Strictly local read-only sync: re-reads local Redux passive cache and pulls local agy-route accounts.list
+    // via local CDP binding. ZERO proactive RPC/network/cloud quota refreshes.
+    async function syncLocalAndHostQuota({ silent = false } = {}) {
+      try {
+        const cached = typeof adapter.readCachedLocalQuota === 'function' ? adapter.readCachedLocalQuota() : null;
+        if (cached) applyLivePushedQuota({ kind: 'quota', ...cached });
+      } catch {}
+      const res = await loadAccounts({ force: true });
+      sidebarMonitor?.sync?.();
+      mount(); emit();
+      if (!silent) {
         notify?.({
-          title: t('刷新额度'),
-          message: res?.message || uiText('已通过专属出口完成单号额度刷新', 'Account quota refreshed via bound proxy'),
-          tag: 'agy-account-quota-refresh'
-        });
-        return res;
-      }
-      const cap = adapter.capabilities?.() || {};
-      const capEmail = quotaEmail(cap.email);
-      const active = globalThis.__agyAccounts?.resolveCurrentAccount
-        ? globalThis.__agyAccounts.resolveCurrentAccount(accountsState, cap)
-        : (capEmail
-            ? (accountsState?.accounts?.find(a => quotaEmail(a.email) === capEmail) || { id: 'live-current', email: cap.email })
-            : (!accountsState?.switchPending ? (accountsState?.accounts?.find(a => a.id === accountsState?.activeId) || null) : null));
-      const effectiveActiveId = active?.id || '';
-      const hasKnownAccount = Boolean(accountId && accountsState?.accounts?.some(a => a.id === accountId));
-      const isGlobal = !accountId;
-      const isActiveTarget = isGlobal || accountId === 'live-current' || accountId === effectiveActiveId || !hasKnownAccount;
-      let syncRes = null;
-      if (isActiveTarget) {
-        refreshCodexQuota(true);
-        syncRes = await refreshAccount(true);
-      }
-      const localTargetId = isActiveTarget ? '' : accountId;
-      const res = await request('accounts.refreshLocalQuotas', { accountId: localTargetId });
-      const mismatchRes = res && typeof res === 'object' && isActiveTarget && syncRes?.credentialMismatch && !res.credentialMismatch
-        ? { ...res, credentialMismatch: typeof syncRes.credentialMismatchInfo === 'object' && syncRes.credentialMismatchInfo ? syncRes.credentialMismatchInfo : (accountsState?.credentialMismatch || true) }
-        : res;
-      applyAccountsSnapshot(mismatchRes, { preserveMismatch: !isActiveTarget || Boolean(syncRes?.stale || syncRes?.skipped) });
-      mount();emit();
-      if (isActiveTarget && syncRes?.credentialMismatch) {
-        notify?.({
-          title: t('刷新额度'),
-          message: uiText('检测到系统凭据与当前显示账号不一致，已跳过同步以保护本地凭据', 'Credential mismatch detected; skipped sync to protect local credentials'),
-          tag: 'agy-account-quota-refresh'
-        });
-        return { ...(res || {}), ok: false, synced: false, credentialMismatch: syncRes.credentialMismatchInfo || true };
-      }
-      if (isActiveTarget && syncRes && syncRes.synced === false && !syncRes.stale) {
-        if (syncRes.syncError) throw new Error(syncRes.syncError);
-        return { ...(res || {}), ok: false, synced: false };
-      }
-      if (!isActiveTarget || !syncRes?.stale) {
-        notify?.({
-          title: t('刷新额度'),
-          message: isGlobal
-            ? uiText('已刷新当前账号实时额度，并更新其他账号重置状态', 'Active account quota refreshed and reset windows updated')
-            : isActiveTarget
-              ? uiText('当前账号实时额度已刷新', 'Active account quota refreshed')
-              : uiText('已按重置时间更新该账号状态，实时额度将在切入后同步', 'Reset window status updated; live quota syncs after switching to this account'),
+          title: uiText('同步额度', 'Sync quota'),
+          message: uiText('已同步本地与 agy-route 额度（请在 agy-route 中执行远程刷新）', 'Synced local & agy-route quota (refresh remotely in agy-route)'),
           tag: 'agy-account-quota-refresh'
         });
       }
-      return res;
+      const eff = resolveEffectiveActiveQuota();
+      return {
+        ok: true,
+        synced: true,
+        source: eff?.source || 'agy-route',
+        accounts: res?.accounts || accountsState?.accounts
+      };
+    }
+    async function refreshAccountQuotas(_accountId=''){
+      return syncLocalAndHostQuota({ silent: false });
     }
     async function refreshAccountCredentials(accountId=''){
       const res=await request('accounts.refreshCredentials',{accountId});
@@ -3812,16 +3844,9 @@
       loadingUpdateCheck = reqPromise;
       return reqPromise;
     }
-    const DASHBOARD_QUOTA_STALE_MS = 15000;
-    const loadDashboard = (force = false, { refreshQuota = true } = {}) => {
+    const loadDashboard = (force = false, { refreshQuota = false } = {}) => {
       const isForce = Boolean(force);
       if (isForce && refreshQuota) refreshCodexQuota(true);
-      const nowMs = Date.now();
-      const shouldForceQuota = Boolean(isForce);
-      const shouldRefreshQuota = Boolean(isForce || !currentQuota() || nowMs - lastAccountAt > DASHBOARD_QUOTA_STALE_MS);
-      if (options.enabled && refreshQuota && shouldRefreshQuota) {
-        void refreshAccount(shouldForceQuota).catch(() => null);
-      }
       if (loadingDashboard && (!isForce || loadingDashboardForce)) return loadingDashboard;
       const seq = ++dashboardReqSeq;
       const cap = adapter.capabilities?.() || {};
@@ -3875,7 +3900,7 @@
       ...(typeof dq !== 'undefined' ? { dq } : {}),
       ...(globalThis.__agyNativeBindings && typeof globalThis.__agyNativeBindings === 'object' ? globalThis.__agyNativeBindings : {})
     };
-    const panels = globalThis.__agyPanels?.({ adapter, bindings: panelBindings, t, version, defaults, project:globalThis.__agyProject, platform:typeof globalThis.__agyPlatform==='string'?globalThis.__agyPlatform:'', state:()=>state||lastConversation, options:()=>options, fxRate:()=>currentFxRate(), fxRates:()=>currentFxRates(), account:()=>currentQuota()?.response||null, codexQuota:()=>codexQuotaEnabled()?codexQuota:null, refreshCodexQuota, accountFetchedAt:()=>currentQuota()?.fetchedAt||null, accounts:windowAccounts, proxyStatus:()=>proxyStatus, macDirectLauncher:()=>macDirectLauncher, windowsDirectLauncher:()=>windowsDirectLauncher,
+    const panels = globalThis.__agyPanels?.({ adapter, bindings: panelBindings, t, version, defaults, project:globalThis.__agyProject, platform:typeof globalThis.__agyPlatform==='string'?globalThis.__agyPlatform:'', state:()=>state||lastConversation, options:()=>options, fxRate:()=>currentFxRate(), fxRates:()=>currentFxRates(), account:()=>resolveEffectiveActiveQuota()?.response||null, codexQuota:()=>codexQuotaEnabled()?codexQuota:null, refreshCodexQuota, accountFetchedAt:()=>resolveEffectiveActiveQuota()?.fetchedAt||null, accountSource:()=>resolveEffectiveActiveQuota()?.source||'', accounts:windowAccounts, proxyStatus:()=>proxyStatus, macDirectLauncher:()=>macDirectLauncher, windowsDirectLauncher:()=>windowsDirectLauncher,
       currentState:()=>state?.conversationId===currentId()?state:null,
       beamPreview:()=>beamPreview, setBeamPreview,
       sidebarBeamPreview:()=>sidebarBeamPreview, setSidebarBeamPreview,
@@ -4068,7 +4093,7 @@
           strippedProxyAuth: Boolean(res?.strippedProxyAuth),
           missingFont
         };
-      }, request, loadDashboard, loadAccounts, switchAccount, startAddAccount, renameAccount, setAccountDisabled, reorderAccounts, removeAccount, refreshAccountQuotas, refreshAccountCredentials, loadProxyStatus, testProxy, detectProxies, relaunchWithProxy, dismissProxyBanner, isRemoteSsh: isRemoteSshWindow, loadSyncStatus: () => request('sync.status'), runUsageSync: async () => { const cap = adapter.capabilities?.() || {}; const res = await request('sync.run', { accountKey: cap.email || '', forceSsh: true }); await loadDashboard(true, { refreshQuota: false }).catch(() => {}); return res; }, refreshMacDirectLauncher, createMacDirectLauncher, removeMacDirectLauncher, revealMacDirectLauncher, refreshWindowsDirectLauncher, createWindowsDirectLauncher, removeWindowsDirectLauncher, revealWindowsDirectLauncher,
+      }, request, loadDashboard, loadAccounts, switchAccount, startAddAccount, renameAccount, setAccountDisabled, reorderAccounts, removeAccount, refreshAccountQuotas, syncLocalAndHostQuota: () => syncLocalAndHostQuota({ silent: true }), refreshAccountCredentials, loadProxyStatus, testProxy, detectProxies, relaunchWithProxy, dismissProxyBanner, isRemoteSsh: isRemoteSshWindow, loadSyncStatus: () => request('sync.status'), runUsageSync: async () => { const cap = adapter.capabilities?.() || {}; const res = await request('sync.run', { accountKey: cap.email || '', forceSsh: true }); await loadDashboard(true, { refreshQuota: false }).catch(() => {}); return res; }, refreshMacDirectLauncher, createMacDirectLauncher, removeMacDirectLauncher, revealMacDirectLauncher, refreshWindowsDirectLauncher, createWindowsDirectLauncher, removeWindowsDirectLauncher, revealWindowsDirectLauncher,
       betaProvidersList: () => request('beta.providersList', {}, 10000),
       betaProviderSave: payload => {
         const raw = payload && typeof payload === 'object' ? payload : {};
@@ -5873,44 +5898,43 @@
     function ComposerQuotaDetails({ modelLabel }) {
       useRevision();
       const [refreshing, setRefreshing] = R.useState ? R.useState(false) : [false, () => {}];
-      const activeSnapshot = currentQuota();
+      const [refreshErr, setRefreshErr] = R.useState ? R.useState('') : ['', () => {}];
+      const [now, setNow] = R.useState ? R.useState(() => Date.now()) : [Date.now(), () => {}];
+      R.useEffect?.(() => {
+        setNow(Date.now());
+        const timer = setInterval(() => setNow(Date.now()), 30000);
+        return () => clearInterval(timer);
+      }, []);
+      const activeSnapshot = resolveEffectiveActiveQuota();
       const rawGroups = activeSnapshot?.response?.groups;
       const groups = Array.isArray(rawGroups) ? rawGroups : [];
       const activeQuota = resolveComposerQuota(modelLabel, options.composerQuotaWindow);
       const H = globalThis.__agyAccounts || null;
       const lang = options.language || 'zh-CN';
-      const now = Date.now();
       const shortLabel = g => {
         const m = H?.quotaGroupMeta?.(g);
         if (m?.compactName) return m.compactName;
         const name = g?.displayName || '';
         return /argon/i.test(name) ? 'Argon' : /claude|gpt/i.test(name) ? 'Claude/GPT' : /gemini/i.test(name) ? 'Gemini' : name || '-';
       };
-      const fmtCompactReset = ms => {
+      const fmtCompactReset = (ms, pct) => {
+        if (typeof H?.formatInlineQuotaReset === 'function') {
+          return H.formatInlineQuotaReset(ms, now, lang, { showResetWhenPast: pct < 100 });
+        }
         if (!Number.isFinite(ms)) return '';
         const diffMs = ms - now;
-        if (diffMs <= 0) return '';
+        if (diffMs <= 0) return pct < 100 ? uiText('已重置', 'Reset') : '';
         const totalMin = Math.max(1, Math.ceil(diffMs / 60000));
         const days = Math.floor(totalMin / 1440);
         const hours = Math.floor((totalMin % 1440) / 60);
         const mins = totalMin % 60;
         if (lang.startsWith('zh-')) {
           const text = days > 0
-            ? (hours > 0 ? `${days}天${hours}小时后` : `${days}天后`)
+            ? (hours > 0 ? `${days}天${hours}小时` : `${days}天`)
             : hours > 0
-              ? (mins > 0 ? `${hours}小时${mins}分后` : `${hours}小时后`)
-              : `${mins}分后`;
+              ? (mins > 0 ? `${hours}小时${mins}分` : `${hours}小时`)
+              : `${mins}分`;
           return toTw(text);
-        }
-        if (lang === 'tr') {
-          if (days > 0) return hours > 0 ? `${days}g ${hours}sa` : `${days}g`;
-          if (hours > 0) return mins > 0 ? `${hours}sa ${mins}dk` : `${hours}sa`;
-          return `${mins}dk`;
-        }
-        if (lang === 'th') {
-          if (days > 0) return hours > 0 ? `${days} วัน ${hours} ชม.` : `${days} วัน`;
-          if (hours > 0) return mins > 0 ? `${hours} ชม. ${mins} น.` : `${hours} ชม.`;
-          return `${mins} น.`;
         }
         if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
         if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
@@ -5922,19 +5946,25 @@
         return '';
       };
       const rows = groups.map((group, idx) => {
-        const buckets = (Array.isArray(group?.buckets) ? group.buckets : [])
-          .filter(b => b && b.disabled !== true)
-          .map(b => {
-            const raw = b?.remaining?.case === 'remainingFraction' ? b.remaining.value : b?.remainingFraction;
-            const frac = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : null;
-            if (frac == null) return null;
-            const win = b?.window === 'weekly' || /weekly/i.test(b?.bucketId || '') ? 'weekly' : '5h';
-            const pct = Math.round(frac * 100);
-            const resetMs = readQuotaResetMs(b, frac);
-            return { id: b?.bucketId || `${idx}-${win}`, win, pct, resetMs };
-          })
-          .filter(Boolean);
-        const ordered = [...buckets.filter(b => b.win === '5h'), ...buckets.filter(b => b.win === 'weekly')];
+        const byWin = new Map();
+        for (const b of (Array.isArray(group?.buckets) ? group.buckets : [])) {
+          if (!b || b.disabled === true) continue;
+          const raw = b?.remaining?.case === 'remainingFraction' ? b.remaining.value : (b?.remainingFraction ?? b?.remaining_fraction);
+          const frac = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : null;
+          if (frac == null) continue;
+          const win = typeof H?.classifyQuotaWindow === 'function'
+            ? H.classifyQuotaWindow(b)
+            : (b?.window === 'weekly' || /weekly|7d|seven_days|每周|周限额/i.test(`${b?.windowName || ''} ${b?.bucketId || ''} ${b?.displayName || ''}`) ? 'weekly' : '5h');
+          const pct = Math.round(frac * 100);
+          const resetMs = readQuotaResetMs(b, frac);
+          const labeled = Boolean(typeof b?.displayName === 'string' && b.displayName.trim());
+          const item = { id: b?.bucketId || b?.id || `${idx}-${win}`, win, pct, resetMs, _labeled: labeled };
+          const prev = byWin.get(win);
+          if (!prev || (item._labeled && !prev._labeled) || (item._labeled === prev._labeled && item.pct < prev.pct)) {
+            byWin.set(win, item);
+          }
+        }
+        const ordered = [byWin.get('5h'), byWin.get('weekly')].filter(Boolean).map(({ _labeled, ...rest }) => rest);
         if (!ordered.length) return null;
         const isCurrent = Boolean(activeQuota?.groupName && group?.displayName === activeQuota.groupName);
         return { group, idx, ordered, isCurrent };
@@ -5961,14 +5991,23 @@
             className: 'h-5 w-5 rounded text-muted-foreground hover:text-foreground',
             style: { width: 20, height: 20, padding: 0, border: 0 },
             disabled: refreshing,
-            'aria-label': uiText('刷新当前账号额度', 'Refresh current account quota'),
+            'aria-label': uiText('同步本地与 agy-route 额度', 'Sync local & agy-route quota'),
+            'data-pt-tip': uiText('同步本地与 agy-route 额度', 'Sync local & agy-route quota'),
             'data-testid': 'agy-composer-quota-refresh',
             onClick: () => {
               if (refreshing) return;
               setRefreshing(true);
-              void Promise.resolve(refreshAccount(true)).catch(() => {}).finally(() => { if (!disposed) setRefreshing(false); });
+              setRefreshErr('');
+              void Promise.resolve(refreshAccountQuotas('')).catch(err => {
+                if (!disposed) setRefreshErr(err?.message || uiText('同步本地与 agy-route 额度失败', 'Failed to sync local & agy-route quota'));
+              }).finally(() => { if (!disposed) setRefreshing(false); });
             }
           }, h(dq, { name: 'refresh', size: 13, className: refreshing ? 'animate-spin' : '' }))),
+        refreshErr && h('div', {
+          role: 'alert',
+          className: 'px-3 pb-2 text-error',
+          style: { fontSize: 11, lineHeight: 1.4 }
+        }, refreshErr),
         rows.length > 0
           ? rows.map(({ group, idx, ordered, isCurrent }) => h('div', {
               key: group.displayName || idx,
@@ -6000,8 +6039,8 @@
                   }
                 }, shortLabel(group))),
               ...ordered.map(b => {
-                const winLabel = b.win === 'weekly' ? uiText('周', 'Weekly') : '5h';
-                const resetText = fmtCompactReset(b.resetMs);
+                const winLabel = b.win === 'weekly' ? uiText('周额', 'Weekly') : '5H';
+                const resetText = fmtCompactReset(b.resetMs, b.pct);
                 const resetTip = fmtResetTip(b.resetMs);
                 const pctColor = b.pct < 10
                   ? 'var(--error)'
@@ -6138,7 +6177,7 @@
                   h('span', { style: fiveHColor ? { color: fiveHColor } : undefined, 'data-testid': 'agy-composer-quota-5h-label' }, `${fiveHPct}%`),
                   h('span', { style: { color: 'color-mix(in srgb, var(--muted-foreground) 50%, transparent)', fontSize: '0.85em' }, 'aria-hidden': true }, '/'),
                   h('span', { style: weeklyColor ? { color: weeklyColor } : undefined, 'data-testid': 'agy-composer-quota-weekly-label' }, `${weeklyPct}%`)) : null)),
-              h(JC, { className: '!w-[268px] max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-composer-quota-popover', 'aria-label': uiText('账号额度', 'Account quota'), role: 'dialog' }, h(ComposerQuotaDetails, { modelLabel })));
+              h(JC, { className: '!w-[284px] max-w-[calc(100vw-24px)] max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-composer-quota-popover', 'aria-label': uiText('账号额度', 'Account quota'), role: 'dialog' }, h(ComposerQuotaDetails, { modelLabel })));
           }
           const item = resolvedQuotaItems[0];
           const itemPct = Math.round(Math.max(0, Math.min(1, item.fraction)) * 100);
@@ -6155,7 +6194,7 @@
               className: `${showItemLabel ? 'gap-1 ' : ''}text-muted-foreground${mutedIndicators ? ' hover:text-foreground' : ''}`,
               style: { color: itemColor }
             }, h(QuotaRing, { percent: itemPct }), showItemLabel ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${itemPct}%`) : null)),
-            h(JC, { className: '!w-[268px] max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-composer-quota-popover', 'aria-label': uiText('账号额度', 'Account quota'), role: 'dialog' }, h(ComposerQuotaDetails, { modelLabel })));
+            h(JC, { className: '!w-[284px] max-w-[calc(100vw-24px)] max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-composer-quota-popover', 'aria-label': uiText('账号额度', 'Account quota'), role: 'dialog' }, h(ComposerQuotaDetails, { modelLabel })));
         })());
     }
 
@@ -6249,7 +6288,7 @@
     }
 
     function resolveComposerQuotaBuckets(modelLabel) {
-      const groups = currentQuota()?.response?.groups;
+      const groups = resolveEffectiveActiveQuota()?.response?.groups;
       if (!Array.isArray(groups) || !groups.length) return null;
       const label = String(modelLabel || adapter.capabilities?.()?.model || '');
       const hasArgon = groups.some(g => /argon/i.test(g?.displayName || '') || (g?.buckets || []).some(b => /argon/i.test(b?.bucketId || '')));
@@ -9035,23 +9074,18 @@
           cancelAutoSwitch();
           emit();
         }
-        const canRetryFail = !lastAccountFailAt || nowMs - lastAccountFailAt > ACCOUNT_FAIL_BACKOFF_MS;
         const autoSwitchReady = options.multiAccount && options.autoSwitchAccount &&
           !switchingInProgress && !accountsState?.switchPending && (!isRemoteSshWindow() || accountsState?.sshManaged === true) &&
           (turnJustFinished || deferredAutoSwitchGroup) && !isTurnRunning();
         const deferredAllowed = isDeferredAutoSwitchAllowed(deferredAutoSwitchGroup);
         const deferredReady = Boolean(deferredAutoSwitchGroup && deferredAllowed && autoSwitchReady && nowMs >= deferredAutoSwitchRetryAt);
-        const shouldVerifyAutoSwitch = canRetryFail && autoSwitchReady && (turnJustFinished || deferredReady) &&
-          nowMs - lastAutoSwitchForceAt >= AUTO_SWITCH_FORCE_COOLDOWN_MS &&
-          (deferredReady || filterAutoSwitchGroups(serializeQuotaGroups(currentQuota()?.response?.groups)).some(g => g.buckets.some(b => b.remainingFraction != null && b.remainingFraction <= Math.max(0.05, autoSwitchTriggerFraction()))));
+        const passiveGroups = serializeQuotaGroups(resolveEffectiveActiveQuota()?.response?.groups);
+        const shouldCheckAutoSwitch = autoSwitchReady && (turnJustFinished || deferredReady) &&
+          (deferredReady || filterAutoSwitchGroups(passiveGroups).some(g => g.buckets.some(b => b.remainingFraction != null && b.remainingFraction <= Math.max(0.05, autoSwitchTriggerFraction()))));
         if (options.multiAccount && accountsState?.switchPending) {
           void checkPendingAccountSwitch();
-        } else if (shouldVerifyAutoSwitch) {
-          const preferredAutoSwitchGroup = deferredReady && deferredAutoSwitchGroup !== 'pending' ? deferredAutoSwitchGroup : '';
-          void refreshAccount(true, { forceSource: 'auto-switch', preferredAutoSwitchGroup }).catch(() => {});
-        } else if (needsBackgroundQuotaSync() && canRetryFail &&
-          nowMs - lastAccountAt >= (turnJustFinished ? TURN_FINISH_PASSIVE_MIN_GAP_MS : ACCOUNT_POLL_MS)) {
-          void refreshAccount(false).catch(() => {});
+        } else if (shouldCheckAutoSwitch) {
+          void refreshAccount(false, { allowAutoSwitch: true }).catch(() => {});
         }
         if (deferredReady) {
           const pendingGroup = deferredAutoSwitchGroup === 'pending' ? '' : deferredAutoSwitchGroup;
@@ -9059,7 +9093,7 @@
           deferredAutoSwitchGroup = '';
           deferredAutoSwitchSnoozeKey = '';
           deferredAutoSwitchRetryAt = 0;
-          if (!shouldVerifyAutoSwitch) void maybeAutoSwitch(pendingGroup, pendingSnooze);
+          if (!shouldCheckAutoSwitch) void maybeAutoSwitch(pendingGroup, pendingSnooze);
         } else if (deferredAutoSwitchGroup && !deferredAllowed && autoSwitchReady) {
           deferredAutoSwitchGroup = '';
           deferredAutoSwitchSnoozeKey = '';
@@ -9237,6 +9271,15 @@
       if (isUserInteracting()) return;
       void refresh(true);
     };
+    const unsubLiveQuota = typeof adapter.subscribeQuota === 'function'
+      ? adapter.subscribeQuota(applyLivePushedQuota)
+      : null;
+    if (typeof adapter.subscribeQuota !== 'function') {
+      try {
+        const initialLocalQuota = adapter.readCachedLocalQuota?.();
+        if (initialLocalQuota) applyLivePushedQuota({ kind: 'quota', ...initialLocalQuota });
+      } catch {}
+    }
     const timer = setInterval(periodicRefresh, 2000);
     updateCheckStartupTimer = setTimeout(() => {
       updateCheckStartupTimer = null;
@@ -9281,9 +9324,9 @@
         closeConversationDeleteDialog();
         resolveOverviewHost(null);
         for (const entry of roots.values()) { entry.root.unmount(); entry.mount.remove(); } roots.clear();
-        disposeBetaAi(); delete globalThis.__agyBetaAi; sidebarMonitor?.dispose?.(); clearSubagentRowDecorations(); restoreLabels(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); globalThis.__agyLinuxViewportState?.restore?.(); delete globalThis.__agyLinuxViewportState; clearViewportProps(document.documentElement); persistentAccentEl?.remove?.(); persistentAccentEl = null; customCssStyle?.remove?.(); customCssStyle = null; if (typeof document.getElementById === 'function') document.getElementById(CUSTOM_CSS_STYLE_ID)?.remove?.(); globalThis.__agyCustomCssAppliedActive = false; document.documentElement.removeAttribute('data-agy-sb-style'); document.documentElement.style?.removeProperty?.('--agy-sb-beam-speed'); document.documentElement.removeAttribute('data-agy-custom-weight'); document.documentElement.style?.removeProperty?.('--agy-custom-weight'); document.documentElement.removeAttribute('data-agy-custom-font'); document.documentElement.style?.removeProperty?.('--agy-custom-font'); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-pin-overview'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
+        disposeBetaAi(); delete globalThis.__agyBetaAi; try { unsubLiveQuota?.(); } catch {} sidebarMonitor?.dispose?.(); clearSubagentRowDecorations(); restoreLabels(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); globalThis.__agyLinuxViewportState?.restore?.(); delete globalThis.__agyLinuxViewportState; clearViewportProps(document.documentElement); persistentAccentEl?.remove?.(); persistentAccentEl = null; customCssStyle?.remove?.(); customCssStyle = null; if (typeof document.getElementById === 'function') document.getElementById(CUSTOM_CSS_STYLE_ID)?.remove?.(); globalThis.__agyCustomCssAppliedActive = false; document.documentElement.removeAttribute('data-agy-sb-style'); document.documentElement.style?.removeProperty?.('--agy-sb-beam-speed'); document.documentElement.removeAttribute('data-agy-custom-weight'); document.documentElement.style?.removeProperty?.('--agy-custom-weight'); document.documentElement.removeAttribute('data-agy-custom-font'); document.documentElement.style?.removeProperty?.('--agy-custom-font'); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-pin-overview'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
         for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('已断开')); } pending.clear();
-        delete globalThis.__agyPowertools; delete globalThis.__agyPowertoolsReceive; delete globalThis.__agyPowertoolsSetCodexQuota; delete globalThis.__agyPowertoolsSetFxRate; delete globalThis.__agyApplyCustomCss;
+        delete globalThis.__agyPowertools; delete globalThis.__agyPowertoolsReceive; delete globalThis.__agyPowertoolsSetCodexQuota; delete globalThis.__agyPowertoolsSetFxRate; delete globalThis.__agyApplyCustomCss; delete globalThis.__agyPowertoolsNotifyAccountsUpdated; delete globalThis.__agyPowertoolsSyncSettings;
       }
     };
     try { applyOptions(); } catch {}

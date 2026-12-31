@@ -629,7 +629,7 @@ globalThis.__agyPlatform={platform_js};
 {zh_tw}
 globalThis.__agyToZhTw=toZhTw;
 globalThis.__agyDashboard={{modelIdentity,timestampToMs,resolveWeeklyQuotaWindow,dateRange,summarizeRequests,subscriptionIdentity,cacheObservation,distributionModels,summarizeDevices,distributionDevices,projectIdentity,summarizeProjects,distributionProjects,annotateCacheAnomalies,isBufferedTailFlush,resolveRequestSpeed,robustPeakTps}};
-globalThis.__agyAccounts={{resolveCurrentAccount,quotaGroupMeta,resolveModelQuotaGroup,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,accountInitials,selectAutoSwitchCandidate}};}})();
+globalThis.__agyAccounts={{resolveCurrentAccount,quotaGroupMeta,resolveModelQuotaGroup,parseQuotaResetMs,classifyQuotaWindow,normalizeQuotaSummaryPayload,extractReduxQuotaSummary,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,formatInlineQuotaReset,accountInitials,selectAutoSwitchCandidate}};}})();
 {bindings}
 globalThis.__agyNativeBootPending=true;
 (function boot(){{if(!document.head||!document.body||!globalThis.ReactDOM?.createRoot||!globalThis.createFileRoute){{setTimeout(boot,100);return;}}const finish=resolved=>{{globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;try{{delete globalThis.__agyScopeExports;}}catch{{}}(function({{{aliases}}}){{
@@ -686,6 +686,17 @@ mod tests {
         assert!(!src.contains("function installSidebarFolderDrop"));
         // BUG-P1-21：UP 谓词仅匹配箭头函数参数签名头，避免 Antigravity 2.43.1 文本输入包装组件 SJc 误命中
         assert!(MOD_BINDINGS.contains("find('UP',s=>{const h=s.split(/\\}\\)\\s*=>/)[0];"));
+        // BUG-P1-22：被动本机额度订阅 + agy-route 实时回显 + 内联 5H/周额/重置时间 UI，且严格禁止注入层主动刷新额度
+        assert!(src.contains("normalizeQuotaSummaryPayload"));
+        assert!(src.contains("extractReduxQuotaSummary"));
+        assert!(src.contains("formatInlineQuotaReset"));
+        assert!(src.contains("agy-overview-quota-refresh"));
+        assert!(src.contains("subscribeQuota"));
+        assert!(src.contains("__agyPowertoolsNotifyAccountsUpdated"));
+        assert!(src.contains("resolveEffectiveActiveQuota"));
+        assert!(!src.contains("exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"));
+        assert!(!src.contains("triggerQuotaSummary"));
+        assert!(!src.contains("accounts.refreshLocalQuotas"));
         // 独立仓库元数据指向 AnneHtowardshaway/agy-route-macos
         let proj = project_info_json();
         assert_eq!(proj["repo"], "AnneHtowardshaway/agy-route-macos");

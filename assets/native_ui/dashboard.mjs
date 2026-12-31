@@ -24,7 +24,21 @@ const MS_PER_SECOND = 1000;
 const NS_PER_MILLISECOND = 1000000;
 
 export function timestampToMs(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return value > 1e8 && value < 1e11 ? Math.round(value * MS_PER_SECOND) : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num)) return null;
+      return num > 1e8 && num < 1e11 ? Math.round(num * MS_PER_SECOND) : num;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
   if (!value || typeof value !== 'object') return null;
   if (value.seconds === undefined || value.seconds === null) return null;
   const seconds = Number(value.seconds);
